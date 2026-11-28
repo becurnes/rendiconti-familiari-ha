@@ -1,6 +1,6 @@
-# Rendiconti familiari per Home Assistant OS
+# rendiCo per Home Assistant OS
 
-App locale per registrare spese anticipate per familiari, ripartire le quote e tenere traccia dei versamenti per mese. Include l'importazione di uscite da Excel .xls, CSV o da una tabella e la stampa su rotoli termici da 58 o 80 mm.
+App locale per ripartire le spese, tenere traccia dei versamenti e archiviare i movimenti bancari da file Excel .xls o CSV. L’interfaccia include statistiche e stampa su rotolo, anche tramite Ponte Termico per la HOIN da 58 mm.
 
 ## Installazione
 
