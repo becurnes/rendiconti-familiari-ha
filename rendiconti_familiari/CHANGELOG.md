@@ -1,3 +1,10 @@
+# 1.7.0
+
+- Interfaccia rinominata rendiCo e pagina Statistiche con filtri per persona, anno e date.
+- Archivio mensile dei movimenti BPER in entrata e in uscita, con riconoscimento dei duplicati e attribuzioni visibili.
+- Stampa del mese contabile o di un intervallo per data, con impaginazione più chiara e orario di preparazione.
+- Esportazione .stampa58 per Ponte Termico e HOIN, oltre alla stampa da browser e al formato .rendiconto.
+
 # 1.6.0
 
 - Importazione mensile da file Excel .xls BPER e CSV con selezione e assegnazione delle uscite.
