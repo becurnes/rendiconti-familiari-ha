@@ -46,14 +46,14 @@ h1 { font-size: clamp(1.5rem, 4vw, 2rem); line-height: 1.2; letter-spacing: -.02
 #period::first-letter { text-transform: uppercase; }
 h2 { font-size: 1.05rem; font-weight: 680; }
 h3 { font-size: .94rem; }
-.top, .section-head, .month-controls, .actions, .dialog-actions, .records li, .bank-toolbar {
+.top, .section-head, .month-controls, .actions, .dialog-actions, .records li {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 .top, .section-head, .records li { justify-content: space-between; }
 .top { flex-wrap: wrap; gap: 14px; margin-bottom: 16px; }
-.month-controls, .actions, .dialog-actions, .bank-toolbar { flex-wrap: wrap; }
+.month-controls, .actions, .dialog-actions { flex-wrap: wrap; }
 button, input, select, textarea {
   font: inherit;
   color: var(--ink);
@@ -135,23 +135,52 @@ dialog input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; margin
 .form-error, .danger { color: var(--danger); }
 .dialog-actions { justify-content: flex-end; }
 #allocation-note { margin-top: 5px; }
-#bank-dialog { width: min(880px, calc(100% - 20px)); }
-#bank-form, #bank-selection { margin-top: 10px; }
+#bank-form { margin-top: 10px; }
 #bank-file-section summary { cursor: pointer; color: var(--accent); font-size: .9rem; }
 #bank-file-section label { margin-top: 8px; }
-#bank-selection { border-top: 1px solid var(--edge); padding-top: 12px; }
-.bank-toolbar { align-items: end; justify-content: space-between; }
-#bank-count { margin: 10px 0 6px; }
-#bank-selection .table-scroll { border: 1px solid var(--edge); border-radius: 4px; }
-.bank-table { min-width: 470px; }
-.bank-table :is(th, td):first-child { width: 1%; padding-inline: 9px; }
+.view-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--edge);
+}
+.view-nav button {
+  background: transparent;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  color: var(--muted);
+}
+.view-nav button[aria-pressed="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--accent);
+}
+.movement-actions, .filters { align-items: end; }
+.inline-label { display: flex; align-items: center; gap: 6px; font-size: .88rem; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.filters label { display: grid; gap: 4px; font-size: .88rem; }
+.filters input[name="year"] { width: 7.5rem; }
+#stats-message { margin: 10px 0; }
+#movement-totals dl, #stats-totals dl { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#movement-totals dl > :last-child { border-inline-end: 0; }
+#movement-totals dl > div, #stats-totals dl > div { grid-column: auto; }
+.movement-table { min-width: 520px; }
+.movement-table td { vertical-align: top; }
+.movement-table input { min-height: auto; accent-color: var(--accent); }
+.movement-table td:first-child { width: 1%; }
 .bank-movement { overflow-wrap: anywhere; }
-.bank-movement span { display: block; margin-top: 3px; }
-.bank-amount { text-align: right; white-space: nowrap; }
-.bank-table :is(th, td):last-child { width: 27%; }
-.bank-table select { min-width: 115px; }
-.bank-custom { margin-top: 4px; padding: 4px 7px; }
-#bank-selection .dialog-actions, #bank-import-error { margin-top: 10px; }
+.bank-movement span, .movement-attribution span { display: block; margin-top: 3px; }
+.bank-amount { text-align: right; white-space: nowrap; font-weight: 640; }
+.movement-table th:nth-child(3) { text-align: right; }
+.movement-table td:last-child { white-space: nowrap; text-align: right; }
+.movement-table td:last-child button { display: block; margin-left: auto; }
+.movement-state { font-size: .86rem; }
+.state-done { color: var(--accent); }
+.state-pending { color: var(--muted); }
+.stats-table :is(th, td):not(:first-child) { text-align: right; }
+.stats-table th:first-child { width: 32%; }
+.print-actions { margin-top: 4px; }
 #receipt { display: none; }
 .sr-only {
   position: absolute;
@@ -173,17 +202,22 @@ dialog input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; margin
   @page { margin: 0; }
   :root { color-scheme: light; }
   html, body { padding: 0; margin: 0; color: #000; background: #fff; }
-  #app, dialog { display: none !important; }
+  .app-bar, #app, dialog { display: none !important; }
   #receipt { display: block; padding: 3mm 2mm; font: 9pt/1.25 ui-monospace, monospace; color: #000; }
   #receipt.paper-58 { width: 48mm; }
   #receipt.paper-80 { width: 72mm; }
-  #receipt h1, #receipt h2, #receipt h3 { font: bold 10pt/1.2 ui-monospace, monospace; }
-  #receipt h1, .receipt-period { text-align: center; margin-bottom: 1mm; }
-  #receipt article { border-top: 1px dashed #000; margin-top: 2mm; padding-top: 2mm; }
+  #receipt h1 { font: bold 16pt/1.1 ui-monospace, monospace; }
+  #receipt h2 { font: bold 11pt/1.2 ui-monospace, monospace; overflow-wrap: anywhere; }
+  #receipt h3 { font: bold 9pt/1.2 ui-monospace, monospace; padding-bottom: .6mm; }
+  #receipt h1, .receipt-period, .receipt-time { text-align: center; margin-bottom: 1mm; }
+  .receipt-period { font-weight: bold; }
+  .receipt-time, .receipt-empty { font-size: 8pt; }
+  #receipt article { border-top: 1px dashed #000; margin-top: 3mm; padding-top: 2mm; }
   #receipt section, #receipt article > dl { margin-top: 2mm; }
   #receipt dl > div { display: flex; justify-content: space-between; gap: 2mm; break-inside: avoid; }
   #receipt h2, #receipt h3 { break-after: avoid; }
   #receipt dt { overflow-wrap: anywhere; }
   #receipt dd { white-space: nowrap; }
-  #receipt article > dl { font-weight: bold; border-top: 1px dashed #000; padding-top: 1mm; }
+  #receipt article > dl { border-top: 1px dashed #000; padding-top: 1mm; }
+  #receipt .receipt-total { font-weight: bold; border-top: 1px solid #000; margin-top: 1mm; padding-top: 1mm; }
 }

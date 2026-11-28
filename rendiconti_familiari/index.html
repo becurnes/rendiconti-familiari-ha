@@ -4,14 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>Rendiconti familiari</title>
+  <title>rendiCo</title>
   <link rel="stylesheet" href="./style.css">
+  <script defer src="./ponte-termico.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
-  <div class="app-bar"><span>Rendiconti familiari</span></div>
+  <div class="app-bar"><span>rendiCo</span></div>
   <main id="app">
-    <header class="top">
+    <nav class="view-nav" aria-label="Sezioni">
+      <button type="button" data-view="ledger" aria-pressed="true">Rendiconto</button>
+      <button type="button" data-view="movements" aria-pressed="false">Movimenti bancari</button>
+      <button type="button" data-view="stats" aria-pressed="false">Statistiche</button>
+    </nav>
+    <header class="top" id="month-heading">
       <div>
         <h1 id="period"></h1>
       </div>
@@ -22,13 +28,14 @@
         <select id="history" aria-label="Mesi registrati"><option value="">Archivio</option></select>
       </nav>
     </header>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <section id="ledger-view" aria-label="Rendiconto">
     <div class="actions">
       <button id="new-expense" class="primary" type="button">Aggiungi spesa</button>
       <button id="new-payment" type="button">Registra versamento</button>
       <button id="bank-open" type="button">Importa movimenti</button>
       <button id="print-open" type="button">Stampa</button>
     </div>
-    <p id="notice" class="notice" role="status" hidden></p>
     <section class="totals" aria-label="Totali del mese" id="totals"></section>
     <section class="ledger balances">
       <div class="section-head">
@@ -62,6 +69,56 @@
         <ul id="later-payments" class="records" hidden></ul>
       </section>
     </div>
+    </section>
+    <section id="movements-view" hidden>
+      <div class="actions movement-actions">
+        <button id="bank-upload" class="primary" type="button">Carica file bancario</button>
+        <button id="bank-people" type="button">Gestisci persone</button>
+        <button id="movement-batch" type="button" disabled>Ripartisci selezionati</button>
+        <label class="inline-label">Stato
+          <select id="movement-status">
+            <option value="all">Tutti</option><option value="todo">Da rendicontare</option>
+            <option value="done">Rendicontati</option><option value="pending">In attesa banca</option>
+          </select>
+        </label>
+        <label class="inline-label">Tipo
+          <select id="movement-type">
+            <option value="all">Tutti</option><option value="in">Entrate</option><option value="out">Uscite</option>
+          </select>
+        </label>
+      </div>
+      <div id="movement-totals" class="totals" aria-label="Totali movimenti filtrati"></div>
+      <div class="ledger">
+        <div class="table-scroll">
+          <table class="movement-table">
+            <thead><tr><th scope="col"><span class="sr-only">Selezione uscite</span></th><th scope="col">Data e movimento</th><th scope="col">Importo</th>
+              <th scope="col">Stato e attribuzione</th><th scope="col"><span class="sr-only">Azioni</span></th></tr></thead>
+            <tbody id="movement-list"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+    <section id="stats-view" hidden>
+      <h1>Statistiche</h1>
+      <form id="stats-form" class="filters" aria-label="Filtri statistiche">
+        <label>Persona<select name="person"></select></label>
+        <label>Anno<input name="year" type="number" min="1" max="9999" step="1" required></label>
+        <label>Dal<input name="start" type="date" required></label>
+        <label>Al<input name="end" type="date" required></label>
+        <button class="primary" type="submit">Applica filtri</button>
+      </form>
+      <p id="stats-message" class="hint" role="status"></p>
+      <div id="stats-totals" class="totals" aria-label="Totali del periodo"></div>
+      <div class="ledger" id="stats-table-wrap" hidden>
+        <div class="table-scroll">
+          <table class="stats-table">
+            <thead><tr><th scope="col">Mese</th><th scope="col">Entrate · versamenti</th>
+              <th scope="col">Uscite · quote</th><th scope="col">Differenza</th></tr></thead>
+            <tbody id="stats-table"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </main>
   <dialog id="editor">
     <form id="entry-form">
@@ -105,40 +162,38 @@
         <label>Tabella con intestazioni<textarea id="bank-text" rows="3" placeholder="Data;Descrizione;Importo"></textarea></label>
       </details>
       <p class="form-error" role="alert" hidden></p>
-      <div class="dialog-actions"><button class="primary" type="submit">Leggi movimenti</button></div>
+      <div class="dialog-actions"><button class="primary" type="submit">Salva in archivio</button></div>
     </form>
-    <section id="bank-selection" hidden>
-      <div class="bank-toolbar">
-        <label>Mese da importare<input id="bank-month" type="month" required></label>
-        <button id="bank-people" type="button">Gestisci persone</button>
-      </div>
-      <p id="bank-count" class="hint" role="status"></p>
-      <div class="table-scroll">
-        <table class="bank-table">
-          <thead><tr>
-            <th scope="col"><input id="bank-select-all" type="checkbox" aria-label="Seleziona tutte le uscite senza segnalazioni"></th>
-            <th scope="col">Data e descrizione</th><th scope="col">Importo</th><th scope="col">Addebita a</th>
-          </tr></thead>
-          <tbody id="bank-list"></tbody>
-        </table>
-      </div>
-      <p id="bank-import-error" class="form-error" role="alert" hidden></p>
-      <footer class="dialog-actions">
-        <span id="bank-summary" class="hint" role="status"></span>
-        <button id="bank-import" class="primary" type="button" disabled>Salva selezione</button>
-      </footer>
-    </section>
+  </dialog>
+  <dialog id="movement-dialog">
+    <form id="movement-form">
+      <div class="section-head"><h2 id="movement-title"></h2><button class="plain close" type="button" aria-label="Chiudi">×</button></div>
+      <p id="movement-detail" class="hint"></p>
+      <fieldset id="batch-field" hidden><legend>Ripartizione in quote uguali</legend><div class="choices" id="batch-people"></div></fieldset>
+      <label id="match-field" hidden>Registrazione<select name="match"></select></label>
+      <p class="form-error" role="alert" hidden></p>
+      <footer class="dialog-actions"><button class="primary" type="submit">Salva</button></footer>
+    </form>
   </dialog>
   <dialog id="print-dialog">
     <div class="section-head"><h2>Stampa su scontrino</h2><button class="plain close" type="button" aria-label="Chiudi">×</button></div>
     <form id="print-form">
-      <label>Rendiconto<select name="receipt_person"></select></label>
-      <label>Larghezza rotolo<select name="paper"><option value="58">58 mm</option><option value="80">80 mm</option></select></label>
-      <p class="hint">Nel pannello di stampa seleziona la stampante termica e il formato del rotolo. Disattiva intestazioni e piè di pagina del browser.</p>
-      <p class="hint">Per usare la stampante configurata in ScontrinoStudio, scarica il rendiconto e apri il file sul Mac.</p>
-      <footer class="dialog-actions">
-        <button id="scontrinostudio" type="button">Scarica per ScontrinoStudio</button>
-        <button class="primary" type="submit">Apri stampa</button>
+      <label>Persona<select name="receipt_person"></select></label>
+      <label>Periodo<select name="print_scope">
+        <option value="month">Mese contabile selezionato</option>
+        <option value="dates">Intervallo per data effettiva</option>
+      </select></label>
+      <div class="form-grid" id="print-dates" hidden>
+        <label>Dal<input name="start" type="date"></label>
+        <label>Al<input name="end" type="date"></label>
+      </div>
+      <label>Rotolo per la stampa da browser<select name="paper"><option value="58">58 mm</option><option value="80">80 mm</option></select></label>
+      <p class="hint">Per la HOIN da 58 mm scarica il file, aprilo in Ponte Termico sul Mac e conferma la stampa nell’app.</p>
+      <p class="form-error" id="print-error" role="alert" hidden></p>
+      <footer class="dialog-actions print-actions">
+        <button id="scontrinostudio" type="button">Esporta .rendiconto</button>
+        <button type="submit" name="destination" value="browser">Stampa dal browser</button>
+        <button class="primary" type="submit" name="destination" value="thermal">Scarica per Ponte Termico</button>
       </footer>
     </form>
   </dialog>

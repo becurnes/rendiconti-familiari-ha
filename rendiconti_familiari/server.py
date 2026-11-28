@@ -82,8 +82,25 @@ def init_db():
         CREATE INDEX IF NOT EXISTS payments_month ON payments(month);
         """)
         db.execute("BEGIN IMMEDIATE")
-        if not any(column["name"] == "arrears_target" for column in db.execute("PRAGMA table_info(payments)")):
+        payment_columns = {column["name"] for column in db.execute("PRAGMA table_info(payments)")}
+        if "arrears_target" not in payment_columns:
             db.execute("ALTER TABLE payments ADD COLUMN arrears_target TEXT")
+        if "source_key" not in payment_columns:
+            db.execute("ALTER TABLE payments ADD COLUMN source_key TEXT")
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS payments_source_key ON payments(source_key)")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS bank_movements (
+                source_key TEXT PRIMARY KEY,
+                day TEXT NOT NULL,
+                description TEXT NOT NULL,
+                signed_cents INTEGER NOT NULL CHECK(signed_cents != 0),
+                category TEXT NOT NULL,
+                pending INTEGER NOT NULL CHECK(pending IN (0, 1))
+            )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS bank_movements_day ON bank_movements(day)")
+        db.execute("CREATE INDEX IF NOT EXISTS expenses_day ON expenses(day)")
+        db.execute("CREATE INDEX IF NOT EXISTS payments_day ON payments(day)")
         db.execute("""
             CREATE TABLE IF NOT EXISTS payment_allocations (
                 payment_id INTEGER NOT NULL REFERENCES payments(id) ON DELETE CASCADE,
@@ -166,7 +183,7 @@ def month_data(db, month):
         expense["shares"].append(share)
         expense["cents"] += share["cents"]
     payments = rows(db, """
-        SELECT id, day, person_id, cents, note, arrears_target FROM payments
+        SELECT id, day, person_id, cents, note, arrears_target, source_key FROM payments
         WHERE month = ? ORDER BY day, id
     """, (month,))
     by_payment = {payment["id"]: payment for payment in payments}
@@ -182,10 +199,59 @@ def month_data(db, month):
         WHERE month = ? AND cents > 0 ORDER BY day, payment_id
     """, (month,))
     months = [row["month"] for row in db.execute("""
-        SELECT month FROM expenses UNION SELECT month FROM payments ORDER BY month DESC
+        SELECT month FROM expenses UNION SELECT month FROM payments
+        UNION SELECT SUBSTR(day, 1, 7) FROM bank_movements ORDER BY month DESC
     """)]
     return {"people": people, "expenses": expenses, "payments": payments, "credits": credits,
-            "months": months, "arrears": prior_balances(db, month)}
+            "months": months, "arrears": prior_balances(db, month),
+            "movements": archived_movements(db, month)}
+
+
+def archived_movements(db, month):
+    movements = rows(db, """
+        SELECT b.source_key AS key, b.day, b.description, b.signed_cents, b.category, b.pending,
+               e.id AS expense_id, e.month AS expense_month, p.id AS payment_id, p.month AS payment_month,
+               p.person_id, p.cents AS payment_cents
+        FROM bank_movements b
+        LEFT JOIN expenses e ON e.source_key = b.source_key
+        LEFT JOIN payments p ON p.source_key = b.source_key
+        WHERE b.day BETWEEN ? AND ? ORDER BY b.day DESC, b.source_key
+    """, (month + "-01", month + "-31"))
+    charges = {}
+    for share in rows(db, """
+        SELECT s.expense_id, s.person_id, s.cents
+        FROM bank_movements b JOIN expenses e ON e.source_key = b.source_key
+        JOIN shares s ON s.expense_id = e.id WHERE b.day BETWEEN ? AND ?
+        ORDER BY s.person_id
+    """, (month + "-01", month + "-31")):
+        charges.setdefault(share.pop("expense_id"), []).append(share)
+    for movement in movements:
+        person = movement.pop("person_id")
+        received = movement.pop("payment_cents")
+        movement["shares"] = charges.get(movement["expense_id"], [])
+        if person is not None:
+            movement["shares"].append({"person_id": person, "cents": received})
+    mark_imported(db, movements)
+    return movements
+
+
+def period_data(db, start, end, person):
+    if start > end:
+        raise InputError("La data finale deve essere uguale o successiva a quella iniziale.")
+    if person and not db.execute("SELECT 1 FROM people WHERE id = ?", (person,)).fetchone():
+        raise InputError("La persona selezionata non è disponibile.")
+    expenses = rows(db, """
+        SELECT e.day, e.description, s.person_id, s.cents
+        FROM expenses e JOIN shares s ON s.expense_id = e.id
+        WHERE e.day BETWEEN ? AND ? AND (? IS NULL OR s.person_id = ?)
+        ORDER BY e.day, e.id, s.person_id
+    """, (start, end, person, person))
+    payments = rows(db, """
+        SELECT day, note, person_id, cents FROM payments
+        WHERE day BETWEEN ? AND ? AND (? IS NULL OR person_id = ?)
+        ORDER BY day, id
+    """, (start, end, person, person))
+    return {"expenses": expenses, "payments": payments}
 
 
 def prior_balances(db, month, exclude_payment=None):
@@ -221,6 +287,7 @@ BANK_HEADERS = {
               "usciteeur", "importouscita", "importouscite"},
     "category": {"categoria", "category"},
     "status": {"stato", "status"},
+    "credit": {"entrate", "entrata", "accrediti", "accredito", "avere", "importoaccredito", "importoentrata"},
     "sign": {"segno", "segnomovimento", "segnoimporto", "dareaavere", "dareavere", "dsa"},
 }
 
@@ -270,12 +337,12 @@ def movement_columns(record):
         for field, names in BANK_HEADERS.items()
     }
     if (mapping["day"] is not None and mapping["description"] is not None
-            and (mapping["amount"] is not None or mapping["debit"] is not None)):
+            and (any(mapping[name] is not None for name in ("amount", "debit", "credit")))):
         return mapping
     return None
 
 
-def xls_preview(db, encoded):
+def xls_preview(db, encoded, include_all=False):
     try:
         raw = base64.b64decode(clean_text(encoded, 1_333_336, required=True), validate=True)
     except (binascii.Error, ValueError):
@@ -306,21 +373,21 @@ def xls_preview(db, encoded):
         for _, record in zip(range(35), records):
             mapping = movement_columns(record)
             if mapping:
-                return collect_movements(db, records, mapping)
+                return collect_movements(db, records, mapping, include_all)
     raise InputError("Nel file Excel mancano le colonne di data, descrizione e importo.")
 
 
-def bank_preview(db, raw):
+def bank_preview(db, raw, include_all=False):
     for delimiter in ("\t", ";", ","):
         records = csv.reader(io.StringIO(raw.lstrip("\ufeff")), delimiter=delimiter)
         for _, record in zip(range(35), records):
             mapping = movement_columns(record)
             if mapping:
-                return collect_movements(db, records, mapping)
+                return collect_movements(db, records, mapping, include_all)
     raise InputError("Intestazioni non riconosciute. Usa Data, Descrizione, Importo (uscite con segno meno), oppure Data, Descrizione, Uscite.")
 
 
-def collect_movements(db, records, mapping):
+def collect_movements(db, records, mapping, include_all):
     movements, repeats = [], {}
     skipped = pending = 0
     for record in records:
@@ -333,19 +400,30 @@ def collect_movements(db, records, mapping):
 
         if not field("day") and normalized(field("description")) in {"totale", "totalemovimenti"}:
             continue
-        raw_amount = field("debit" if mapping["debit"] is not None else "amount").strip('"').strip()
-        if raw_amount in {"", "-", "–", "—"}:
-            continue
+        def amount(name):
+            value = field(name).strip('"').strip()
+            return None if value in {"", "-", "–", "—"} else bank_amount(value)
+
         try:
-            signed = bank_amount(raw_amount)
-            sign = normalized(field("sign"))
-            if mapping["debit"] is not None or sign in {"d", "dare", "debito", "uscita", "addebito"} or field("sign") == "-":
-                signed = -abs(signed)
-            if signed >= 0 or sign in {"a", "avere", "credito", "entrata", "accredito"}:
+            if mapping["debit"] is not None or mapping["credit"] is not None:
+                debit, credit = amount("debit"), amount("credit")
+                if debit and credit:
+                    raise ValueError("Dare e avere sulla stessa riga")
+                signed = -abs(debit) if debit else abs(credit or 0)
+            else:
+                signed = amount("amount") or 0
+                sign = normalized(field("sign"))
+                if sign in {"d", "dare", "debito", "uscita", "addebito"} or field("sign") == "-":
+                    signed = -abs(signed)
+                elif sign in {"a", "avere", "credito", "entrata", "accredito"} or field("sign") == "+":
+                    signed = abs(signed)
+            if not signed or (signed > 0 and not include_all):
                 continue
-            if normalized(field("status")) in {"dacontabilizzare", "noncontabilizzato", "inattesa"}:
+            unposted = normalized(field("status")) in {"dacontabilizzare", "noncontabilizzato", "inattesa"}
+            if unposted:
                 pending += 1
-                continue
+                if not include_all:
+                    continue
             day = bank_date(field("day"))
             description = field("description")
             if not description or len(description) > 500 or abs(signed) > MAX_CENTS:
@@ -356,11 +434,13 @@ def collect_movements(db, records, mapping):
         identity = json.dumps([day, " ".join(description.casefold().split()), signed])
         repeats[identity] = repeats.get(identity, 0) + 1
         key = hashlib.sha256(f"{identity}:{repeats[identity]}".encode()).hexdigest()
-        movements.append({"day": day, "description": description, "cents": -signed,
+        movements.append({"day": day, "description": description, "cents": abs(signed),
+                          "signed_cents": signed, "pending": unposted,
                           "category": field("category")[:80], "key": key})
         if len(movements) > MAX_BANK_ROWS:
-            raise InputError("Il file contiene più di 2.000 uscite. Dividilo in più periodi.")
-    mark_imported(db, movements)
+            raise InputError("Il file contiene più di 2.000 movimenti. Dividilo in più periodi.")
+    if not include_all:
+        mark_imported(db, movements)
     return {"movements": movements, "skipped": skipped, "pending": pending}
 
 
@@ -369,16 +449,90 @@ def mark_imported(db, movements):
         return
     days = [row["day"] for row in movements]
     registered = rows(db, """
-        SELECT source_key, day, SUM(cents) AS cents
-        FROM expenses JOIN shares ON expenses.id = expense_id
+        SELECT e.source_key, e.day, -SUM(s.cents) AS signed_cents
+        FROM expenses e JOIN shares s ON e.id = s.expense_id
+        WHERE e.day BETWEEN ? AND ? OR e.source_key IS NOT NULL GROUP BY e.id
+        UNION ALL
+        SELECT source_key, day, cents AS signed_cents FROM payments
         WHERE day BETWEEN ? AND ? OR source_key IS NOT NULL
-        GROUP BY expenses.id
-    """, (min(days), max(days)))
+    """, (min(days), max(days), min(days), max(days)))
     exact = {row["source_key"] for row in registered}
-    possible = {(row["day"], row["cents"]) for row in registered}
+    possible = {(row["day"], row["signed_cents"]) for row in registered}
     for row in movements:
         row["imported"] = row["key"] in exact
-        row["possible"] = not row["imported"] and (row["day"], row["cents"]) in possible
+        row["possible"] = not row["imported"] and (row["day"], row["signed_cents"]) in possible
+
+
+def archive_file(db, data):
+    if "xls" in data:
+        contents = xls_preview(db, data["xls"], include_all=True)
+    else:
+        contents = bank_preview(db, clean_text(data.get("raw"), MAX_BANK_FILE, required=True), include_all=True)
+    db.execute("BEGIN IMMEDIATE")
+    added = updated = 0
+    for item in contents["movements"]:
+        inserted = db.execute("""
+            INSERT INTO bank_movements(source_key, day, description, signed_cents, category, pending)
+            VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(source_key) DO NOTHING
+        """, (item["key"], item["day"], item["description"], item["signed_cents"],
+              item["category"], item["pending"])).rowcount
+        added += inserted
+        if not inserted and not item["pending"]:
+            updated += db.execute("""
+                UPDATE bank_movements SET pending=0, category=?
+                WHERE source_key=? AND pending=1
+            """, (item["category"], item["key"])).rowcount
+    return {"added": added, "updated": updated, "existing": len(contents["movements"]) - added - updated,
+            "skipped": contents["skipped"],
+            "months": sorted({item["day"][:7] for item in contents["movements"]}, reverse=True)}
+
+
+def movement_source(db, key, sign=None):
+    if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key):
+        raise InputError("Riferimento bancario non valido.")
+    item = db.execute("SELECT * FROM bank_movements WHERE source_key = ?", (key,)).fetchone()
+    if item is None or (sign is not None and sign * item["signed_cents"] <= 0):
+        raise InputError("Movimento bancario non disponibile.")
+    if item["pending"]:
+        raise InputError("Il movimento deve essere contabilizzato prima di rendicontarlo.")
+    return item
+
+
+def assign_movements(db, data):
+    keys = data.get("keys") if "keys" in data else [data.get("source_key")]
+    if not isinstance(keys, list) or not 1 <= len(keys) <= MAX_BANK_ROWS:
+        raise InputError("Seleziona le uscite da ripartire.")
+    for key in keys:
+        item = movement_source(db, key, -1)
+        save_expense(db, {"month": item["day"][:7], "day": item["day"],
+                          "description": item["description"], "cents": -item["signed_cents"],
+                          "source_key": item["source_key"], "people": data.get("people")})
+    return {"count": len(keys)}
+
+
+def movement_matches(db, item):
+    if item["signed_cents"] < 0:
+        return rows(db, """
+            SELECT e.id, e.month, e.description AS label, GROUP_CONCAT(p.name, ', ') AS people
+            FROM expenses e JOIN shares s ON s.expense_id = e.id JOIN people p ON p.id = s.person_id
+            WHERE e.day = ? AND e.source_key IS NULL GROUP BY e.id
+            HAVING SUM(s.cents) = ? ORDER BY e.month, e.id
+        """, (item["day"], -item["signed_cents"]))
+    return rows(db, """
+        SELECT t.id, t.month, t.note AS label, p.name AS people
+        FROM payments t JOIN people p ON p.id = t.person_id
+        WHERE t.day = ? AND t.cents = ? AND t.source_key IS NULL ORDER BY t.month, t.id
+    """, (item["day"], item["signed_cents"]))
+
+
+def link_movement(db, data):
+    item = movement_source(db, data.get("source_key"))
+    record_id = positive_int(data.get("id"))
+    if not any(row["id"] == record_id for row in movement_matches(db, item)):
+        raise InputError("La registrazione non corrisponde più al movimento.")
+    table = "expenses" if item["signed_cents"] < 0 else "payments"
+    db.execute(f"UPDATE {table} SET source_key=? WHERE id=?",
+               (item["source_key"], record_id))
 
 
 def save_expense(db, data):
@@ -463,6 +617,11 @@ def save_payment(db, data):
             raise InputError("Il versamento non esiste più.")
         if "arrears_target" not in data:
             target = previous["arrears_target"]
+    source_key = previous["source_key"] if previous is not None else data.get("source_key")
+    if source_key is not None:
+        movement = movement_source(db, source_key, 1)
+        if day != movement["day"] or cents != movement["signed_cents"]:
+            raise InputError("Data e importo devono corrispondere al movimento bancario.")
     values = (month, day, person_id, cents, note, target)
     # Editing the date or note must not reassign an already recorded settlement.
     keep_allocations = previous is not None and all(previous[key] == value for key, value in (
@@ -471,9 +630,9 @@ def save_payment(db, data):
     allocations = [] if keep_allocations else allocations_for(db, payment_id, month, person_id, cents, target)
     if previous is None:
         payment_id = db.execute("""
-            INSERT INTO payments(month, day, person_id, cents, note, arrears_target)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, values).lastrowid
+            INSERT INTO payments(month, day, person_id, cents, note, arrears_target, source_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (*values, source_key)).lastrowid
     else:
         db.execute("""
             UPDATE payments SET month=?, day=?, person_id=?, cents=?, note=?, arrears_target=? WHERE id=?
@@ -499,6 +658,7 @@ def route(environ):
         "/": ("index.html", "text/html; charset=utf-8"),
         "/app.js": ("app.js", "text/javascript; charset=utf-8"),
         "/style.css": ("style.css", "text/css; charset=utf-8"),
+        "/ponte-termico.js": ("ponte-termico.js", "text/javascript; charset=utf-8"),
     }
     if method == "GET" and path in static:
         filename, mime = static[path]
@@ -514,8 +674,21 @@ def route(environ):
                     payment_id = positive_int(int(payment_id))
                 return result(prior_balances(db, month, exclude_payment=payment_id))
             return result(month_data(db, month))
+    if method == "GET" and path == "/api/bank/matches":
+        query = parse_qs(environ["QUERY_STRING"], max_num_fields=2)
+        with database() as db:
+            db.execute("BEGIN")
+            return result(movement_matches(db, movement_source(db, query.get("key", [None])[0])))
+    if method == "GET" and path == "/api/report":
+        query = parse_qs(environ["QUERY_STRING"], max_num_fields=8)
+        start = valid_day(query.get("from", [None])[0])
+        end = valid_day(query.get("to", [None])[0])
+        person = query.get("person", [None])[0]
+        with database() as db:
+            db.execute("BEGIN")
+            return result(period_data(db, start, end, positive_int(int(person)) if person else None))
     if method != "POST" or path not in {
-        "/api/expense", "/api/payment", "/api/person", "/api/remove", "/api/bank", "/api/bank/import"
+        "/api/expense", "/api/payment", "/api/person", "/api/remove", "/api/bank", "/api/bank/import", "/api/bank/archive", "/api/bank/assign", "/api/bank/link"
     }:
         return result({"error": "Pagina non trovata."}, "404 Not Found")
     if (environ.get("HTTP_X_RENDICONTI") != "1"
@@ -533,7 +706,14 @@ def route(environ):
             if "xls" in data:
                 return result(xls_preview(db, data["xls"]))
             return result(bank_preview(db, clean_text(data.get("raw"), MAX_BANK_FILE, required=True)))
+        if path == "/api/bank/archive":
+            return result(archive_file(db, data))
         db.execute("BEGIN IMMEDIATE")
+        if path == "/api/bank/assign":
+            return result(assign_movements(db, data))
+        if path == "/api/bank/link":
+            link_movement(db, data)
+            return result({"ok": True})
         if path == "/api/bank/import":
             return result(import_movements(db, data))
         if path == "/api/expense":
@@ -609,6 +789,7 @@ def serve(environ, start_response, direct=False):
     except sqlite3.IntegrityError as error:
         message = {
             "UNIQUE constraint failed: expenses.source_key": "Questo movimento è già registrato.",
+            "UNIQUE constraint failed: payments.source_key": "Questo movimento è già registrato.",
             "UNIQUE constraint failed: people.name": "Esiste già una persona con questo nome.",
             "FOREIGN KEY constraint failed": "La persona selezionata non è disponibile.",
         }.get(str(error), "Impossibile salvare. Controlla i valori inseriti.")

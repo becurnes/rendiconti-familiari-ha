@@ -182,6 +182,74 @@ class LedgerTest(unittest.TestCase):
             ])
             self.assertTrue(all(item["imported"] for item in server.bank_preview(db, sample)["movements"]))
 
+    def test_bank_archive_deduplicates_and_tracks_links(self):
+        raw = (
+            "Data;Descrizione;Entrate;Uscite;Stato\n"
+            "29/10/2026;Prima spesa;;3,10;Contabilizzato\n"
+            "01/11/2026;Seconda spesa;;5,01;Contabilizzato\n"
+            "02/11/2026;Spesa manuale;;2,00;Contabilizzato\n"
+            "03/11/2026;Rimborso;5,00;;Contabilizzato\n"
+            "09/11/2026;Spesa in attesa;;4,10;Da contabilizzare"
+        )
+        with server.database() as db:
+            first = server.archive_file(db, {"raw": raw})
+        self.assertEqual(first["added"], 5)
+        self.assertEqual(first["months"], ["2026-11", "2026-10"])
+        with server.database() as db:
+            duplicate = server.archive_file(db, {"raw": raw})
+        self.assertEqual((duplicate["added"], duplicate["existing"]), (0, 5))
+        with server.database() as db:
+            movements = {row["description"]: row for row in server.archived_movements(db, "2026-11")}
+            self.assertEqual(len(movements), 4)
+            expense = movements["Seconda spesa"]
+            payment = movements["Rimborso"]
+            pending = movements["Spesa in attesa"]
+            with self.assertRaises(server.InputError):
+                server.assign_movements(db, {"source_key": pending["key"], "people": [1]})
+            server.assign_movements(db, {"keys": [expense["key"]], "people": [1, 2]})
+            server.save_payment(db, {
+                "month": "2026-11", "day": payment["day"], "person_id": 2, "cents": 500,
+                "source_key": payment["key"],
+            })
+            manual = movements["Spesa manuale"]
+            server.save_expense(db, {
+                "month": "2026-11", "day": manual["day"], "description": "Già registrata",
+                "cents": 200, "people": [1],
+            })
+            source = server.movement_source(db, manual["key"])
+            existing = server.movement_matches(db, source)
+            self.assertEqual(len(existing), 1)
+            server.link_movement(db, {"source_key": manual["key"], "id": existing[0]["id"]})
+            movements = {row["description"]: row for row in server.archived_movements(db, "2026-11")}
+            self.assertEqual(movements["Seconda spesa"]["shares"], [
+                {"person_id": 1, "cents": 251}, {"person_id": 2, "cents": 250},
+            ])
+            self.assertEqual(movements["Rimborso"]["shares"], [{"person_id": 2, "cents": 500}])
+            self.assertTrue(movements["Spesa manuale"]["imported"])
+            db.execute("DELETE FROM expenses WHERE source_key=?", (expense["key"],))
+            archived = server.archived_movements(db, "2026-11")
+            self.assertFalse(next(row for row in archived if row["key"] == expense["key"])["imported"])
+        with server.database() as db:
+            posted = server.archive_file(db, {"raw": raw.replace("Da contabilizzare", "Contabilizzato")})
+            self.assertEqual((posted["added"], posted["updated"]), (0, 1))
+            self.assertFalse(next(row for row in server.archived_movements(db, "2026-11")
+                                  if row["key"] == pending["key"])["pending"])
+
+    def test_period_report_filters_effective_dates_and_person(self):
+        with server.database() as db:
+            server.save_expense(db, {
+                "month": "2026-10", "day": "2026-11-04", "description": "Spesa",
+                "cents": 701, "people": [1, 2],
+            })
+            server.save_payment(db, {"month": "2026-10", "day": "2026-11-05", "person_id": 2, "cents": 200})
+            report = server.period_data(db, "2026-11-04", "2026-11-05", 2)
+            self.assertEqual([row["cents"] for row in report["expenses"]], [350])
+            self.assertEqual([row["cents"] for row in report["payments"]], [200])
+            self.assertEqual(server.period_data(db, "2026-11-05", "2026-11-05", 2)["expenses"], [])
+            self.assertEqual(server.period_data(db, "2026-11-04", "2026-11-05", 1)["payments"], [])
+            with self.assertRaises(server.InputError):
+                server.period_data(db, "2026-11-05", "2026-11-04", 2)
+
     def test_payment_allocation_preserves_the_month_of_collection(self):
         with server.database() as db:
             for month, cents in (("2026-09", 1250), ("2026-10", 1000)):

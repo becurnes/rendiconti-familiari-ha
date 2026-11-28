@@ -1,4 +1,4 @@
-# Guida a Rendiconti familiari
+# Guida a rendiCo
 
 Il pannello compare nella barra laterale degli amministratori di Home Assistant. Se hai più amministratori e vuoi riservarlo a te, nella configurazione dell'app imposta `utente_autorizzato` al tuo nome utente di accesso (non al nome visualizzato), salva e riavvia l'app.
 
@@ -17,12 +17,18 @@ Il rendiconto mostra il residuo del mese e gli importi ancora da ricevere per i 
 
 Da **Arretrati dei mesi precedenti**, usa **Registra versamento** per proporre il saldo del mese indicato oppure **Apri mese** per vedere spese e versamenti imputati a quel mese. La stampa e il file per ScontrinoStudio riportano separatamente il residuo del mese e gli arretrati.
 
-## Importazione dei movimenti
+## Movimenti bancari
 
-1. In **Importa movimenti**, carica il file Excel **.xls** esportato da BPER Smart Web o un CSV. Puoi anche incollare una tabella con intestazioni.
-2. Seleziona il mese d’importazione. Il file BPER viene letto per **Data operazione** e mostra solo le uscite contabilizzate. I movimenti già importati sono indicati nell’anteprima. Controlla le righe segnalate come possibili doppioni per data e importo.
-3. Spunta le spese da registrare e scegli a chi addebitarle. Mamma e Papà dividono la spesa in parti uguali. Scegli un singolo nome per addebitargli l’intera spesa oppure **Più persone** per dividerla tra gli intestatari scelti. Usa **Gestisci persone** per aggiungere o rinominare un intestatario direttamente dall’importazione.
-4. Premi **Salva selezione**. Soltanto le uscite selezionate vengono salvate nel registro. Gli intestatari sono disponibili anche nella stampa individuale o complessiva.
+1. Apri **Movimenti bancari → Carica file bancario** e scegli l’Excel **.xls** di BPER Smart Web oppure un CSV. In alternativa puoi incollare una tabella con le intestazioni.
+2. **Salva in archivio** colloca ciascuna entrata e uscita nel mese della **Data operazione**. Puoi importare file con periodi sovrapposti. I movimenti già presenti vengono riconosciuti per data, descrizione, importo con segno e, per righe identiche, numero di occorrenza nel file.
+3. Sfoglia i mesi e filtra per stato o tipo. Per addebitare un’uscita scegli **Ripartisci** e seleziona le persone. Se più uscite vanno alle stesse persone, spuntale e scegli **Ripartisci selezionati**. Per un’entrata che costituisce un incasso scegli **Registra versamento** e indica la persona ed eventuali arretrati.
+4. Le registrazioni collegate mostrano persone e importi. Puoi aprirle per modificarle. Se la spesa o l’incasso sono stati registrati a mano, usa **Collega esistente** per scegliere la registrazione con la stessa data e importo. Se elimini la registrazione contabile, il movimento bancario rimane in archivio. Le spese da file già salvate nella 1.6.0 si ricollegano quando reimporti lo stesso movimento.
+
+I movimenti in attesa della banca possono essere consultati. Diventano utilizzabili quando il file successivo riporta la contabilizzazione con gli stessi dati identificativi. Se la banca cambia data o descrizione oppure un'esportazione contiene una sola di più righe identiche, controlla il confronto con il rendiconto.
+
+## Statistiche
+
+Scegli una persona, un anno o un intervallo di date. Le entrate sono i versamenti ricevuti alla data effettiva dell’incasso. Le uscite sono le quote delle spese registrate. La tabella mostra i totali per mese e la differenza fra entrate e uscite. I totali dell'estratto banca sono nella scheda **Movimenti bancari**.
 
 Esempio di CSV di prova:
 
@@ -32,7 +38,7 @@ Data;Descrizione;Importo
 06/11/2026;Bonifico ricevuto;30,00
 ```
 
-Importo negativo significa uscita. Una colonna **Uscite** può invece contenere importi positivi. Se Smart Web offre soltanto un PDF, usa l'inserimento manuale o copia le righe in un foglio con le tre intestazioni indicate.
+Un importo negativo indica un’uscita e uno positivo indica un’entrata. Puoi usare anche colonne distinte **Uscite** e **Entrate**. Se Smart Web offre soltanto un PDF, usa l'inserimento manuale o copia le righe in un foglio con le tre intestazioni indicate.
 
 [Documentazione Home Assistant sulle app locali](https://contributors.home-assistant.io/apps/first-app/)
 
@@ -54,13 +60,13 @@ L’accesso diretto è facoltativo. Usa un nome DNS dedicato che in LAN risolve 
 
 Spese, versamenti, importazione ed esportazione usano lo stesso registro del pannello. [Convalida DNS-01](https://letsencrypt.org/docs/challenge-types/#dns-01-challenge)
 
-## Stampa con ScontrinoStudio per Mac
+## Stampa da browser e su HOIN
 
-1. Aggiorna ScontrinoStudio alla versione **6.5** e aprilo sul Mac con la stampante HOIN configurata come al solito.
-2. Sul sito scegli **Stampa**, seleziona la persona o tutte le persone, indica il rotolo e premi **Scarica per ScontrinoStudio**.
-3. Apri il file `.rendiconto` dal Finder o dal pulsante **Apri rendiconto…** in ScontrinoStudio. Verifica l'anteprima e premi **Stampa rendiconto**.
+1. In **Stampa** scegli la persona e il periodo. **Mese contabile selezionato** mostra quote, versamenti imputati e arretrati del rendiconto. **Intervallo per data effettiva** mostra le spese e gli incassi compresi tra le due date, estremi inclusi.
+2. Per la HOIN da **58 mm** premi **Scarica per Ponte Termico**. Apri il file \`.stampa58\` sul Mac con Ponte Termico, verifica l’anteprima e conferma **Stampa**. La data e l’ora riportate sono quelle in cui rendiCo prepara lo scontrino, nel fuso orario italiano.
+3. Per stampare dal browser scegli **58 mm** o **80 mm**, imposta lo stesso rotolo nel driver e disattiva intestazioni e piè di pagina del browser. L’opzione **Esporta .rendiconto**, disponibile per il mese contabile, è compatibile con ScontrinoStudio 6.5 e Ponte Termico.
 
-Il file contiene le quote, i versamenti e i saldi che hai scelto di stampare. L'apertura non stampa automaticamente e non carica il file su Notion. Dal sito puoi ancora usare **Apri stampa** per stampare direttamente dal browser.
+Ponte Termico usa la coda macOS della HOIN ed è compatibile con macOS 14 o successivo. Se lo scontrino supera le 600 righe, restringi le date o scegli una persona.
 
 ## Rimozione del collegamento bancario
 

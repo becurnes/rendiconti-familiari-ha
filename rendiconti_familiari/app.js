@@ -20,15 +20,21 @@ const entryForm = $("#entry-form");
 const peopleDialog = $("#people-dialog");
 const bankDialog = $("#bank-dialog");
 const printDialog = $("#print-dialog");
-const createActions = ["#new-expense", "#new-payment", "#bank-open", "#people-open", "#print-open"];
+const statsForm = $("#stats-form");
+const createActions = ["#new-expense", "#new-payment", "#bank-open", "#bank-upload", "#people-open", "#print-open"];
 let month = today().slice(0, 7);
 let data = { people: [], expenses: [], payments: [], credits: [], months: [], arrears: [] };
 let loadVersion = 0;
 let entry = null;
 let personID = null;
-let bankRows = [];
-let bankPreview = null;
-let bankVersion = 0;
+let activeView = "ledger";
+let statsVersion = 0;
+let printing = false;
+const selectedMovements = new Set();
+const movementDialog = $("#movement-dialog");
+const movementForm = $("#movement-form");
+let movementAction = null;
+let savingMovement = false;
 let bankSaving = false;
 let allocationVersion = 0;
 let allocationRows = [];
@@ -165,6 +171,8 @@ function draw() {
     record(personName(credit.person_id), [dayLabel(credit.day), credit.note].filter(Boolean).join(" · "),
       money(credit.cents), () => setMonth(credit.recorded_month), "Apri versamento")));
 
+  drawMovements();
+  personOptions(statsForm.elements.person);
 }
 
 async function refresh() {
@@ -174,8 +182,10 @@ async function refresh() {
     const fresh = await api("month?month=" + encodeURIComponent(month));
     if (version !== loadVersion) return false;
     data = fresh;
+    selectedMovements.clear();
     draw();
     createActions.forEach(selector => { $(selector).disabled = false; });
+    if (activeView === "stats") loadStats();
     return true;
   } catch (error) {
     if (version === loadVersion) {
@@ -206,7 +216,8 @@ function openEntry(kind, item = {}) {
   entry = { kind, item };
   const form = entryForm.elements;
   const expense = kind === "expense";
-  const target = month;
+  const recordedMovement = Boolean(item.source_key || item.key);
+  const target = item.key ? item.day.slice(0, 7) : month;
   $("#entry-title").textContent = expense ? (item.id ? "Modifica spesa" : "Aggiungi spesa")
     : (item.id ? "Modifica versamento" : "Registra versamento");
   $("#entry-day-label span").textContent = expense ? "Data della spesa" : "Data del versamento";
@@ -217,6 +228,10 @@ function openEntry(kind, item = {}) {
     ? (item.cents / 100).toFixed(2).replace(".", ",") : "";
   form.description.value = expense ? item.description || "" : item.note || "";
   form.description.required = expense;
+  form.description.readOnly = expense && Boolean(item.key);
+  form.month.readOnly = Boolean(item.key);
+  form.day.readOnly = recordedMovement && (!expense || Boolean(item.key));
+  form.amount.readOnly = form.day.readOnly;
   $("#share-field").hidden = !expense;
   $("#payment-person").hidden = expense;
   const selected = item.shares?.map(share => share.person_id) || [1, 2];
@@ -227,7 +242,9 @@ function openEntry(kind, item = {}) {
     label.append(check, document.createTextNode(person.name));
     return label;
   }));
-  form.person.replaceChildren(...data.people.map(person => option(person.id, person.name)));
+  form.person.replaceChildren(...(item.key && !expense ? [option("", "Seleziona la persona")] : []),
+    ...data.people.map(person => option(person.id, person.name)));
+  form.person.required = !expense;
   if (item.person_id) form.person.value = item.person_id;
   $("#entry-delete").hidden = !item.id;
   showMessage($(".form-error", entryForm), "");
@@ -321,14 +338,14 @@ async function submitEntry(event) {
       day: fields.day.value, cents: parseCents(fields.amount.value) };
     if (active.kind === "expense") {
       target.description = fields.description.value;
-      target.source_key = active.item.key;
       target.people = Array.from(entryForm.querySelectorAll("input[name=share]:checked"), input => Number(input.value));
     } else {
       target.note = fields.description.value;
       target.person_id = Number(fields.person.value);
       target.arrears_target = fields.arrears_target.value === "current" ? null : fields.arrears_target.value;
     }
-    await api(active.kind, target);
+    if (active.item.key) target.source_key = active.item.key;
+    await api(active.item.key && active.kind === "expense" ? "bank/assign" : active.kind, target);
     editor.close();
     month = target.month;
     if (await refresh()) showMessage($("#notice"), active.kind === "expense" ? "Spesa salvata." : "Versamento salvato.");
@@ -377,10 +394,7 @@ async function submitPerson(event) {
   submit.disabled = true;
   try {
     await api("person", { id: personID, name: event.currentTarget.elements.person_name.value });
-    if (await refresh()) {
-      drawPeople();
-      if (bankDialog.open && bankPreview) drawBankRows();
-    }
+    if (await refresh()) drawPeople();
     editPerson();
   } catch (error) {
     showMessage($("#person-form .form-error"), error.message);
@@ -389,191 +403,303 @@ async function submitPerson(event) {
   }
 }
 
-function visibleMovements() {
-  const period = $("#bank-month").value;
-  return bankRows.filter(item => item.day.slice(0, 7) === period);
+function showView(view) {
+  activeView = view;
+  document.querySelectorAll("[data-view]").forEach(control => {
+    control.setAttribute("aria-pressed", String(control.dataset.view === view));
+  });
+  for (const name of ["ledger", "movements", "stats"]) $("#" + name + "-view").hidden = name !== view;
+  $("#month-heading").hidden = view === "stats";
+  if (view === "stats") loadStats();
 }
 
-function updateBankSelection() {
-  const visible = visibleMovements();
-  const selected = visible.filter(item => item.selected && !item.imported);
-  const clean = visible.filter(item => !item.imported && !item.possible);
-  const count = selected.length;
-  const toggle = $("#bank-select-all");
-  toggle.disabled = !clean.length;
-  toggle.checked = clean.length > 0 && clean.every(item => item.selected);
-  toggle.indeterminate = selected.length > 0 && !toggle.checked;
-  $("#bank-import").disabled = bankSaving || !count;
-  showMessage($("#bank-summary"), count ? count + " selezionate · " + money(total(selected)) : "");
+function movementState(item) {
+  if (item.imported) return "done";
+  return item.pending ? "pending" : "todo";
 }
 
-function drawBankRows() {
-  const visible = visibleMovements();
-  const otherMonths = bankRows.length - visible.length;
-  const details = [
-    visible.length + " uscite nel mese selezionato.",
-    otherMonths ? otherMonths + " in altri mesi." : "",
-    bankPreview?.pending ? bankPreview.pending + " in attesa di contabilizzazione, escluse." : "",
-    bankPreview?.skipped ? bankPreview.skipped + " righe non riconosciute." : "",
-  ];
-  showMessage($("#bank-count"), details.filter(Boolean).join(" "));
-  $("#bank-list").replaceChildren(...visible.map(item => {
+function openMovementEntry(item) {
+  const isExpense = item.signed_cents < 0;
+  openEntry(isExpense ? "expense" : "payment", {
+    key: item.key, day: item.day, cents: Math.abs(item.signed_cents),
+    description: item.description, note: item.description,
+  });
+}
+
+async function openLinkedEntry(item) {
+  const isExpense = Boolean(item.expense_id);
+  const period = isExpense ? item.expense_month : item.payment_month;
+  const id = isExpense ? item.expense_id : item.payment_id;
+  if (period !== month) {
+    month = period;
+    if (!(await refresh())) return;
+    showView("ledger");
+  }
+  const entry = (isExpense ? data.expenses : data.payments).find(row => row.id === id);
+  if (entry) openEntry(isExpense ? "expense" : "payment", entry);
+  else showMessage($("#notice"), "La registrazione è cambiata. Ricarica il mese.");
+}
+
+function drawMovements() {
+  const status = $("#movement-status").value;
+  const direction = $("#movement-type").value;
+  const visible = (data.movements || []).filter(item =>
+    (!status || status === "all" || movementState(item) === status) &&
+    (!direction || direction === "all" || (direction === "in") === (item.signed_cents > 0)));
+  const income = visible.reduce((sum, row) => sum + Math.max(0, row.signed_cents), 0);
+  const outflow = visible.reduce((sum, row) => sum + Math.max(0, -row.signed_cents), 0);
+  const totals = element("dl");
+  field(totals, "Entrate", money(income));
+  field(totals, "Uscite", money(outflow));
+  field(totals, "Movimenti", String(visible.length));
+  $("#movement-totals").replaceChildren(totals);
+  const list = $("#movement-list");
+  refreshBatchButton();
+  if (!visible.length) {
     const row = element("tr");
-    const check = element("input");
-    Object.assign(check, { type: "checkbox", checked: !!item.selected, disabled: item.imported });
-    check.setAttribute("aria-label", "Seleziona " + item.description);
-    check.onchange = () => { item.selected = check.checked; updateBankSelection(); };
-    const selection = element("td");
-    selection.append(check);
+    const empty = element("td", "Nessun movimento per il mese e i filtri selezionati.", "hint");
+    empty.colSpan = 5;
+    row.append(empty);
+    list.replaceChildren(row);
+    return;
+  }
+  list.replaceChildren(...visible.map(item => {
+    const row = element("tr");
+    const selected = element("td");
+    const canBatch = item.signed_cents < 0 && movementState(item) === "todo";
+    if (canBatch) {
+      const check = element("input");
+      check.type = "checkbox";
+      check.checked = selectedMovements.has(item.key);
+      check.setAttribute("aria-label", "Seleziona " + item.description);
+      check.onchange = () => {
+        if (check.checked) selectedMovements.add(item.key);
+        else selectedMovements.delete(item.key);
+        refreshBatchButton();
+      };
+      selected.append(check);
+    }
     const movement = element("td", undefined, "bank-movement");
     movement.append(element("strong", item.description), element("span", [
       dayLabel(item.day), item.category,
-      item.imported ? "Già registrato" : item.possible ? "Possibile doppione" : "",
     ].filter(Boolean).join(" · "), "hint"));
-    const recipient = element("td");
-    const select = element("select");
-    const defaultPeople = data.people.filter(person => person.id === 1 || person.id === 2);
-    select.replaceChildren(option("parents", defaultPeople.map(person => person.name).join(" + ")),
-      ...data.people.map(person => option(person.id, person.name)), option("custom", "Più persone…"));
-    select.value = item.recipient || "parents";
-    select.disabled = item.imported;
-    select.title = "Addebita a";
-    select.setAttribute("aria-label", "Addebita a per " + item.description);
-    const group = element("fieldset", undefined, "bank-custom");
-    group.append(element("legend", "Quote uguali"));
-    group.hidden = select.value !== "custom";
-    for (const person of data.people) {
-      const choice = element("label", undefined, "choice");
-      const member = element("input");
-      Object.assign(member, { type: "checkbox", disabled: item.imported,
-        checked: (item.recipients || [1, 2]).includes(person.id) });
-      member.onchange = () => {
-        item.recipients = Array.from(group.querySelectorAll("input:checked"), input => Number(input.value));
-      };
-      member.value = person.id;
-      choice.append(member, document.createTextNode(person.name));
-      group.append(choice);
+    const amount = element("td", money(item.signed_cents), "bank-amount");
+    const state = movementState(item);
+    const status = element("td", undefined, "movement-attribution");
+    const label = { done: "Rendicontato", pending: "In attesa banca", todo: "Da rendicontare" }[state];
+    status.append(element("strong", label, "movement-state state-" + state));
+    if (item.shares.length) {
+      status.append(element("span", item.shares.map(share =>
+        personName(share.person_id) + " " + money(share.cents)).join(" · "), "hint"));
+    } else if (item.possible) {
+      status.append(element("span", "Possibile corrispondenza nel rendiconto", "hint"));
     }
-    select.onchange = () => {
-      item.recipient = select.value;
-      group.hidden = select.value !== "custom";
-    };
-    recipient.append(select, group);
-    row.append(selection, movement, element("td", money(item.cents), "bank-amount"), recipient);
+    const actions = element("td");
+    if (state === "done") {
+      actions.append(button("Apri registrazione", () => openLinkedEntry(item)));
+    } else if (state === "todo") {
+      actions.append(button(item.signed_cents > 0 ? "Registra versamento" : "Ripartisci", () => openMovementEntry(item)));
+      if (item.possible) actions.append(button("Collega esistente", () => openMatch(item)));
+    }
+    row.append(selected, movement, amount, status, actions);
     return row;
   }));
-  updateBankSelection();
 }
 
-async function previewBank(event) {
-  event.preventDefault();
-  const submit = $('button[type="submit"]', event.currentTarget);
-  if (submit.disabled || bankSaving) return;
+function refreshBatchButton() {
+  const control = $("#movement-batch");
+  const count = selectedMovements.size;
+  control.disabled = count === 0;
+  control.textContent = count ? "Ripartisci selezionati (" + count + ")" : "Ripartisci selezionati";
+}
+
+function openBatch() {
+  const keys = Array.from(selectedMovements);
+  if (!keys.length) return;
+  movementAction = { keys };
+  $("#movement-title").textContent = "Ripartisci " + keys.length + (keys.length === 1 ? " uscita" : " uscite");
+  $("#movement-detail").textContent = "Le stesse persone saranno associate a ogni uscita.";
+  $("#match-field").hidden = true;
+  $("#batch-field").hidden = false;
+  $("#batch-people").replaceChildren(...data.people.map(person => {
+    const label = element("label", undefined, "choice");
+    const check = element("input");
+    Object.assign(check, { type: "checkbox", value: person.id, checked: [1, 2].includes(person.id) });
+    label.append(check, document.createTextNode(person.name));
+    return label;
+  }));
+  $('button[type="submit"]', movementForm).disabled = false;
+  showMessage($(".form-error", movementForm), "");
+  movementDialog.showModal();
+}
+
+async function openMatch(item) {
+  if (movementDialog.open) return;
+  movementAction = { key: item.key };
+  $("#movement-title").textContent = "Collega registrazione esistente";
+  $("#movement-detail").textContent = dayLabel(item.day) + " · " + money(item.signed_cents);
+  $("#match-field").hidden = true;
+  $("#batch-field").hidden = true;
+  const error = $(".form-error", movementForm);
+  const submit = $('button[type="submit"]', movementForm);
   submit.disabled = true;
-  const error = $("#bank-form .form-error");
-  const version = ++bankVersion;
   showMessage(error, "");
-  showMessage($("#bank-import-error"), "");
-  $("#bank-selection").hidden = true;
-  bankPreview = null;
-  bankRows = [];
+  movementDialog.showModal();
+  const action = movementAction;
+  try {
+    const matches = await api("bank/matches?key=" + encodeURIComponent(item.key));
+    if (!movementDialog.open || movementAction !== action) return;
+    if (!matches.length) {
+      showMessage(error, "Nessuna registrazione abbinabile con la stessa data e importo.");
+      return;
+    }
+    movementForm.elements.match.replaceChildren(option("", "Seleziona la registrazione"), ...matches.map(row =>
+      option(row.id, [row.label, row.people, monthLabel(row.month)].filter(Boolean).join(" · "))));
+    $("#match-field").hidden = false;
+    submit.disabled = false;
+  } catch (failure) {
+    if (movementDialog.open && movementAction === action) showMessage(error, failure.message);
+  }
+}
+
+async function submitMovementAction(event) {
+  event.preventDefault();
+  if (savingMovement) return;
+  const submit = $('button[type="submit"]', movementForm);
+  if (submit.disabled) return;
+  const error = $(".form-error", movementForm);
+  const close = $(".close", movementDialog);
+  savingMovement = submit.disabled = close.disabled = true;
+  showMessage(error, "");
+  try {
+    if (movementAction.keys) {
+      const people = Array.from($("#batch-people").querySelectorAll("input:checked"), check => Number(check.value));
+      if (!people.length) throw new Error("Seleziona almeno una persona.");
+      await api("bank/assign", { keys: movementAction.keys, people });
+    } else {
+      const id = Number(movementForm.elements.match.value);
+      if (!id) throw new Error("Seleziona la registrazione da collegare.");
+      await api("bank/link", { source_key: movementAction.key, id });
+    }
+    movementDialog.close();
+    if (await refresh()) showMessage($("#notice"), "Attribuzione salvata.");
+  } catch (failure) {
+    showMessage(error, failure.message);
+  } finally {
+    savingMovement = submit.disabled = close.disabled = false;
+  }
+}
+
+async function importBankFile(event) {
+  event.preventDefault();
+  if (bankSaving) return;
+  const form = event.currentTarget;
+  const submit = $('button[type="submit"]', form);
+  const error = $(".form-error", form);
+  const close = $(".close", bankDialog);
+  bankSaving = submit.disabled = close.disabled = true;
+  showMessage(error, "");
   try {
     const file = $("#bank-file").files[0];
     let raw = $("#bank-text").value;
-    let request;
+    let payload;
     if (file) {
       if (file.size > 1_000_000) throw new Error("Il file supera 1 MB.");
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const excel = /\.xls$/i.test(file.name) || bytes[0] === 0xd0 && bytes[1] === 0xcf;
-      if (excel) {
+      if (/\.xls$/i.test(file.name) || (bytes[0] === 0xd0 && bytes[1] === 0xcf)) {
         const chunks = [];
         for (let index = 0; index < bytes.length; index += 16384) {
           chunks.push(String.fromCharCode(...bytes.subarray(index, index + 16384)));
         }
-        request = { xls: btoa(chunks.join("")) };
+        payload = { xls: btoa(chunks.join("")) };
       } else {
         raw = new TextDecoder().decode(bytes);
         if (raw.includes("\ufffd")) raw = new TextDecoder("windows-1252").decode(bytes);
       }
     }
-    if (!request && !raw.trim()) throw new Error("Scegli un file o incolla una tabella.");
-    const details = await api("bank", request || { raw });
-    if (version !== bankVersion || !bankDialog.open) return;
-    bankPreview = details;
-    bankRows = details.movements;
-    const newest = bankRows.map(item => item.day.slice(0, 7)).sort().pop();
-    $("#bank-month").value = bankRows.some(item => item.day.slice(0, 7) === month) ? month : newest || month;
-    $("#bank-selection").hidden = false;
-    drawBankRows();
-  } catch (failure) {
-    if (version === bankVersion && bankDialog.open) showMessage(error, failure.message);
-  } finally {
-    submit.disabled = false;
-  }
-}
-
-async function importSelection() {
-  if (bankSaving) return;
-  const period = $("#bank-month").value;
-  const selected = visibleMovements().filter(item => item.selected && !item.imported);
-  if (!selected.length) return;
-  const error = $("#bank-import-error");
-  if (selected.some(item => item.recipient === "custom" && item.recipients?.length === 0)) {
-    showMessage(error, "Seleziona almeno una persona per ogni spesa da ripartire.");
-    return;
-  }
-  bankSaving = true;
-  bankDialog.querySelector(".close").disabled = true;
-  $("#bank-form").inert = true;
-  $("#bank-selection").inert = true;
-  showMessage(error, "");
-  updateBankSelection();
-  try {
-    const result = await api("bank/import", { month: period, movements: selected.map(item => ({
-      key: item.key, day: item.day, description: item.description, cents: item.cents,
-      people: item.recipient === "custom" ? item.recipients || [1, 2]
-        : item.recipient && item.recipient !== "parents" ? [Number(item.recipient)] : [1, 2],
-    })) });
-    selected.forEach(item => { item.imported = true; item.selected = false; });
-    month = period;
+    if (!payload && !raw.trim()) throw new Error("Scegli un file o incolla una tabella.");
+    const result = await api("bank/archive", payload || { raw });
+    if (!result.months.length) throw new Error("Nessun movimento valido nel file.");
+    if (!result.months.includes(month)) month = result.months[0];
+    $("#movement-status").value = $("#movement-type").value = "all";
+    bankDialog.close();
+    showView("movements");
     if (await refresh()) {
-      showMessage($("#notice"), result.count === 1 ? "1 spesa importata." : result.count + " spese importate.");
+      const detail = [result.added + " nuovi movimenti", result.existing + " già in archivio"];
+      if (result.updated) detail.push(result.updated + " aggiornati dalla banca");
+      if (result.skipped) detail.push(result.skipped + " righe non riconosciute");
+      showMessage($("#notice"), detail.join(" · "));
     }
-    drawBankRows();
-    showMessage(error, "");
-    $("#bank-count").textContent += result.count === 1 ? " 1 spesa salvata." : " " + result.count + " spese salvate.";
   } catch (failure) {
     showMessage(error, failure.message);
   } finally {
-    bankSaving = false;
-    bankDialog.querySelector(".close").disabled = false;
-    $("#bank-form").inert = false;
-    $("#bank-selection").inert = false;
-    updateBankSelection();
+    bankSaving = submit.disabled = close.disabled = false;
   }
 }
 
-function saveDownload(content, name) {
-  const blob = new Blob([content], { type: "application/octet-stream" });
-  const url = URL.createObjectURL(blob);
-  const link = element("a");
-  link.href = url;
-  link.download = name;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
+function report(start, end, person) {
+  const query = new URLSearchParams({ from: start, to: end });
+  if (person) query.set("person", person);
+  return api("report?" + query);
 }
 
-function clearBank() {
-  ++bankVersion;
-  bankRows = [];
-  bankPreview = null;
-  $("#bank-form").reset();
-  $("#bank-selection").hidden = true;
-  $("#bank-list").replaceChildren();
-  showMessage($("#bank-form .form-error"), "");
-  showMessage($("#bank-import-error"), "");
+function personOptions(select) {
+  const previous = select.value;
+  select.replaceChildren(option(0, "Tutte le persone"), ...data.people.map(person => option(person.id, person.name)));
+  if (Array.from(select.options).some(item => item.value === previous)) select.value = previous;
+}
+
+function setStatsYear() {
+  const form = statsForm.elements;
+  if (!form.year.checkValidity()) return;
+  const year = String(Number(form.year.value)).padStart(4, "0");
+  form.start.value = year + "-01-01";
+  form.end.value = year + "-12-31";
+}
+
+async function loadStats(event) {
+  if (event) event.preventDefault();
+  if (!statsForm.reportValidity()) return;
+  const version = ++statsVersion;
+  const { start, end, person } = statsForm.elements;
+  const range = [start.value, end.value];
+  const account = Number(person.value);
+  showMessage($("#stats-message"), "Caricamento…");
+  $("#stats-totals").replaceChildren();
+  $("#stats-table-wrap").hidden = true;
+  try {
+    const result = await report(...range, account);
+    if (version !== statsVersion) return;
+    const income = total(result.payments);
+    const outflow = total(result.expenses);
+    const totals = element("dl");
+    field(totals, "Entrate · versamenti", money(income));
+    field(totals, "Uscite · quote", money(outflow));
+    field(totals, "Differenza", money(income - outflow), "highlight");
+    $("#stats-totals").replaceChildren(totals);
+    const months = new Map();
+    for (const [kind, entries] of [["income", result.payments], ["outflow", result.expenses]]) {
+      for (const entry of entries) {
+        const period = entry.day.slice(0, 7);
+        if (!months.has(period)) months.set(period, { income: 0, outflow: 0 });
+        months.get(period)[kind] += entry.cents;
+      }
+    }
+    $("#stats-table").replaceChildren(...Array.from(months).sort(([a], [b]) => a.localeCompare(b))
+      .map(([period, values]) => {
+        const row = element("tr");
+        const heading = element("th", monthLabel(period));
+        heading.scope = "row";
+        row.append(heading, element("td", money(values.income)), element("td", money(values.outflow)),
+          element("td", money(values.income - values.outflow)));
+        return row;
+      }));
+    $("#stats-table-wrap").hidden = !months.size;
+    const label = (account ? personName(account) + " · " : "") + range.map(dayLabel).join(" – ");
+    showMessage($("#stats-message"), months.size ? label : label + " · Nessuna registrazione");
+  } catch (error) {
+    if (version === statsVersion) showMessage($("#stats-message"), error.message);
+  }
 }
 
 function receiptLines(title, entries) {
@@ -581,9 +707,13 @@ function receiptLines(title, entries) {
   group.append(element("h3", title));
   const list = element("dl");
   entries.forEach(item => field(list, item.label, money(item.cents)));
-  group.append(entries.length ? list : element("p", "Nessuna registrazione."));
+  group.append(entries.length ? list : element("p", "Nessuna registrazione.", "receipt-empty"));
   return group;
 }
+
+const printTimeFormat = new Intl.DateTimeFormat("it-IT", {
+  dateStyle: "short", timeStyle: "short", timeZone: "Europe/Rome",
+});
 
 function receiptData() {
   const form = $("#print-form").elements;
@@ -591,6 +721,7 @@ function receiptData() {
   const people = person ? data.people.filter(item => item.id === person) : data.people;
   return {
     version: 1, month, period: monthLabel(month), paper: Number(form.paper.value),
+    printedAt: printTimeFormat.format(new Date()), cash: false,
     people: people.map(item => {
       const { owed, received, balance } = summarize(item.id);
       const expenses = data.expenses.flatMap(expense => expense.shares.filter(share => share.person_id === item.id)
@@ -598,7 +729,7 @@ function receiptData() {
       const payments = data.credits.filter(payment => payment.person_id === item.id)
         .map(payment => ({ label: [
           dayLabel(payment.day), payment.note,
-          payment.recorded_month !== month ? "Saldo ricevuto in " + monthLabel(payment.recorded_month) : "",
+          payment.recorded_month !== month ? "Versato in " + monthLabel(payment.recorded_month) : "",
         ].filter(Boolean).join(" · "), cents: payment.cents }));
       const arrears = data.arrears.filter(row => row.person_id === item.id)
         .map(row => ({ label: monthLabel(row.month), cents: row.cents }));
@@ -607,38 +738,155 @@ function receiptData() {
   };
 }
 
-function printReceipt(event) {
-  event.preventDefault();
-  const documentData = receiptData();
+async function filteredReceipt() {
+  const form = $("#print-form").elements;
+  if (form.print_scope.value !== "dates") return receiptData();
+  const start = form.start.value;
+  const end = form.end.value;
+  const person = Number(form.receipt_person.value);
+  const people = person ? data.people.filter(item => item.id === person) : data.people;
+  const records = await report(start, end, person);
+  return {
+    version: 1, month: start.slice(0, 7), period: dayLabel(start) + " – " + dayLabel(end),
+    paper: Number(form.paper.value), printedAt: printTimeFormat.format(new Date()), cash: true,
+    people: people.map(item => {
+      const expenses = records.expenses.filter(row => row.person_id === item.id).map(row => ({
+        label: dayLabel(row.day) + " · " + row.description, cents: row.cents,
+      }));
+      const payments = records.payments.filter(row => row.person_id === item.id).map(row => ({
+        label: [dayLabel(row.day), row.note].filter(Boolean).join(" · "), cents: row.cents,
+      }));
+      const owed = total(expenses);
+      const received = total(payments);
+      return { name: item.name, owed, received, balance: owed - received, expenses, payments, arrears: [] };
+    }),
+  };
+}
+
+function receiptTotals(item, cash) {
+  const rows = [
+    ["Quote spese", item.owed], [cash ? "Versamenti ricevuti" : "Versamenti imputati", item.received],
+  ];
+  rows.push(cash ? ["Differenza (entrate − uscite)", -item.balance]
+    : [balanceLabel(item.balance), Math.abs(item.balance)]);
+  if (!cash && item.arrears.length) {
+    rows.push(["Da ricevere con arretrati", Math.max(item.balance, 0) + total(item.arrears)]);
+  }
+  return rows;
+}
+
+function printReceipt(documentData) {
   const receipt = $("#receipt");
   receipt.className = documentData.paper === 80 ? "paper-80" : "paper-58";
-  receipt.replaceChildren(element("h1", "Rendiconto familiare"),
-    element("p", documentData.period, "receipt-period"));
+  receipt.replaceChildren(element("h1", "rendiCo"),
+    element("p", documentData.period, "receipt-period"),
+    element("p", "Preparato il " + documentData.printedAt, "receipt-time"));
   for (const item of documentData.people) {
     const personReceipt = element("article");
     const amounts = element("dl");
-    field(amounts, "Dovuto", money(item.owed));
-    field(amounts, "Ricevuto", money(item.received));
-    field(amounts, balanceLabel(item.balance), money(Math.abs(item.balance)));
-    personReceipt.append(element("h2", item.name), receiptLines("Spese (quote)", item.expenses),
-      receiptLines("Versamenti", item.payments), amounts);
-    if (item.arrears.length) {
-      personReceipt.append(receiptLines("Arretrati per mese", item.arrears));
-      const all = element("dl");
-      field(all, "Totale da ricevere", money(Math.max(item.balance, 0) + total(item.arrears)));
-      personReceipt.append(all);
-    }
+    const summary = receiptTotals(item, documentData.cash);
+    summary.forEach(([label, cents], index) =>
+      field(amounts, label, money(cents), index === summary.length - 1 ? "receipt-total" : undefined));
+    personReceipt.append(element("h2", item.name),
+      receiptLines("Spese · quote", item.expenses),
+      receiptLines(documentData.cash ? "Incassi del periodo" : "Versamenti imputati al mese", item.payments));
+    if (item.arrears.length) personReceipt.append(receiptLines("Arretrati per mese", item.arrears));
+    personReceipt.append(amounts);
     receipt.append(personReceipt);
   }
   printDialog.close();
   window.print();
 }
 
-function downloadReceipt() {
-  const documentData = receiptData();
-  saveDownload(JSON.stringify(documentData), "Rendiconto-" + documentData.month + ".rendiconto");
-  printDialog.close();
-  showMessage($("#notice"), "Apri il file .rendiconto scaricato in ScontrinoStudio sul Mac.");
+function thermalWrap(value) {
+  const words = String(value).normalize("NFKD").replace(/\p{M}/gu, "")
+    .replace(/€/g, " EUR").replace(/[’‘]/g, "'").replace(/[·–—−]/g, "-")
+    .replace(/[^\x20-\x7e\s]/gu, "?").trim().split(/\s+/);
+  const lines = [];
+  let current = "";
+  for (let word of words) {
+    if (current && current.length + 1 + word.length > 32) {
+      lines.push(current);
+      current = "";
+    }
+    while (word.length > 32) {
+      lines.push(word.slice(0, 32));
+      word = word.slice(32);
+    }
+    current = current ? current + " " + word : word;
+  }
+  lines.push(current);
+  return lines;
+}
+
+function thermalReceipt(documentData) {
+  const receipt = [];
+  const line = (text, align = "left", bold = false) => {
+    for (const part of thermalWrap(text)) receipt.push({ text: part, align, bold });
+    if (receipt.length > 600) throw new Error("Lo scontrino supera 600 righe. Seleziona una persona o un periodo più breve.");
+  };
+  const section = (title, items) => {
+    line(title, "left", true);
+    if (!items.length) line("Nessuna registrazione");
+    for (const item of items) {
+      line(item.label);
+      line(money(item.cents), "right");
+    }
+  };
+  line("rendiCo", "center", true);
+  line(documentData.period, "center", true);
+  line("Preparato il " + documentData.printedAt, "center");
+  for (const item of documentData.people) {
+    line("--------------------------------");
+    line(item.name.toLocaleUpperCase("it-IT"), "center", true);
+    section("SPESE", item.expenses);
+    section(documentData.cash ? "INCASSI DEL PERIODO" : "VERSAMENTI IMPUTATI", item.payments);
+    if (item.arrears.length) section("ARRETRATI", item.arrears);
+    line("");
+    const summary = receiptTotals(item, documentData.cash);
+    summary.forEach(([label, cents], index) => {
+      const important = index === summary.length - 1;
+      line(label, "left", important);
+      line(money(cents), "right", important);
+    });
+  }
+  return { version: 1, title: "rendiCo - " + documentData.period, source: "rendiCo", receipt };
+}
+
+async function submitPrint(destination) {
+  const form = $("#print-form");
+  if (printing || !form.reportValidity()) return;
+  printing = true;
+  const controls = Array.from(form.querySelectorAll("button"));
+  controls.forEach(button => { button.disabled = true; });
+  showMessage($("#print-error"), "");
+  try {
+    const documentData = await filteredReceipt();
+    if (destination === "browser") printReceipt(documentData);
+    else {
+      const legacy = destination === "legacy";
+      const output = legacy ? documentData : thermalReceipt(documentData);
+      PonteTermico.download(output, {
+        rendition: legacy, name: "rendiCo-" + documentData.month,
+      });
+      printDialog.close();
+      showMessage($("#notice"), legacy ? "Apri il file .rendiconto in ScontrinoStudio o Ponte Termico."
+        : "Apri il file .stampa58 in Ponte Termico sul Mac.");
+    }
+  } catch (error) {
+    showMessage($("#print-error"), error.message);
+  } finally {
+    printing = false;
+    controls.forEach(button => { button.disabled = false; });
+  }
+}
+
+function updatePrintScope() {
+  const form = $("#print-form").elements;
+  const custom = form.print_scope.value === "dates";
+  $("#print-dates").hidden = !custom;
+  form.start.required = form.end.required = custom;
+  $("#scontrinostudio").hidden = custom;
 }
 
 $("#previous").onclick = () => moveMonth(-1);
@@ -652,23 +900,28 @@ entryForm.onsubmit = submitEntry;
 $("#people-open").onclick = () => { drawPeople(); editPerson(); peopleDialog.showModal(); };
 $("#person-reset").onclick = () => editPerson();
 $("#person-form").onsubmit = submitPerson;
-$("#bank-open").onclick = () => bankDialog.showModal();
-bankDialog.onclose = clearBank;
+$("#bank-open").onclick = $("#bank-upload").onclick = () => bankDialog.showModal();
+bankDialog.onclose = () => {
+  $("#bank-form").reset();
+  showMessage($("#bank-form .form-error"), "");
+};
 bankDialog.oncancel = event => { if (bankSaving) event.preventDefault(); };
-$("#bank-form").onsubmit = previewBank;
-$("#bank-month").onchange = () => {
-  showMessage($("#bank-import-error"), "");
-  drawBankRows();
-};
+$("#bank-form").onsubmit = importBankFile;
 $("#bank-people").onclick = $("#people-open").onclick;
-$("#bank-select-all").onchange = event => {
-  const checked = event.currentTarget.checked;
-  visibleMovements().filter(item => !item.imported && !item.possible)
-    .forEach(item => { item.selected = checked; });
-  drawBankRows();
-  $("#bank-select-all").focus();
+$("#movement-status").onchange = $("#movement-type").onchange = () => {
+  selectedMovements.clear();
+  drawMovements();
 };
-$("#bank-import").onclick = importSelection;
+$("#movement-batch").onclick = openBatch;
+movementForm.onsubmit = submitMovementAction;
+movementDialog.oncancel = event => { if (savingMovement) event.preventDefault(); };
+document.querySelectorAll("[data-view]").forEach(control => {
+  control.onclick = () => showView(control.dataset.view);
+});
+statsForm.elements.year.value = month.slice(0, 4);
+setStatsYear();
+statsForm.elements.year.onchange = setStatsYear;
+statsForm.onsubmit = loadStats;
 const entryFields = entryForm.elements;
 entryFields.person.onchange = () => loadAllocationChoices("");
 entryFields.month.onchange = () => { if (entry.kind === "payment") loadAllocationChoices(); };
@@ -679,12 +932,25 @@ editor.onclose = () => {
   $('button[type="submit"]', entryForm).disabled = false;
 };
 $("#print-open").onclick = () => {
-  $("#print-form").elements.receipt_person.replaceChildren(option(0, "Tutte le persone"),
-    ...data.people.map(person => option(person.id, person.name)));
+  const form = $("#print-form").elements;
+  personOptions(form.receipt_person);
+  const [year, part] = month.split("-").map(Number);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][part - 1];
+  form.start.value = month + "-01";
+  form.end.value = month + "-" + days;
+  form.print_scope.value = "month";
+  updatePrintScope();
+  showMessage($("#print-error"), "");
   printDialog.showModal();
 };
-$("#print-form").onsubmit = printReceipt;
-$("#scontrinostudio").onclick = downloadReceipt;
+$("#print-form").elements.print_scope.onchange = updatePrintScope;
+$("#print-form").onsubmit = event => {
+  event.preventDefault();
+  submitPrint(event.submitter?.value || "browser");
+};
+printDialog.oncancel = event => { if (printing) event.preventDefault(); };
+$("#scontrinostudio").onclick = () => submitPrint("legacy");
 document.querySelectorAll("dialog .close").forEach(control => {
   control.onclick = () => control.closest("dialog").close();
 });
