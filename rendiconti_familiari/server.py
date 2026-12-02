@@ -86,6 +86,8 @@ def init_db():
             expense INTEGER UNIQUE REFERENCES expenses(id) ON DELETE SET NULL,
             payment INTEGER UNIQUE REFERENCES payments(id) ON DELETE SET NULL)""")
         db.execute("BEGIN IMMEDIATE")
+        if "pending_cents" not in {r["name"] for r in db.execute("PRAGMA table_info(fuel_records)")}:
+            db.execute("ALTER TABLE fuel_records ADD COLUMN pending_cents INTEGER")
         payment_columns = {column["name"] for column in db.execute("PRAGMA table_info(payments)")}
         if "arrears_target" not in payment_columns:
             db.execute("ALTER TABLE payments ADD COLUMN arrears_target TEXT")
@@ -172,13 +174,13 @@ def rows(db, query, params=()):
 def month_data(db, month):
     people = rows(db, "SELECT id, name FROM people ORDER BY id")
     expenses = rows(db, """
-        SELECT id, day, description, source_key FROM expenses
+        SELECT e.id, day, description, source_key, f.pending_cents FROM expenses e LEFT JOIN fuel_records f ON f.expense=e.id
         WHERE month = ? ORDER BY day, id
     """, (month,))
     by_id = {expense["id"]: expense for expense in expenses}
     for expense in expenses:
         expense["shares"] = []
-        expense["cents"] = 0
+        expense["cents"] = expense["pending_cents"] or 0
     for share in rows(db, """
         SELECT expense_id, person_id, cents FROM shares JOIN expenses ON expenses.id = expense_id
         WHERE month = ? ORDER BY person_id
@@ -216,7 +218,7 @@ def archived_movements(db, month):
         SELECT b.source_key AS key, b.day, b.description, b.signed_cents, b.category, b.pending,
                e.id AS expense_id, e.month AS expense_month, p.id AS payment_id, p.month AS payment_month,
                CASE WHEN f.event IS NOT NULL THEN
-                 CASE WHEN fp.id IS NULL THEN 'Da rimborsare' ELSE 'Saldato' END END AS fuel_status,
+                 CASE WHEN f.pending_cents IS NOT NULL THEN 'Saldato · pagatore da attribuire' WHEN fp.id IS NULL THEN 'Da rimborsare' ELSE 'Saldato' END END AS fuel_status,
                p.person_id, p.cents AS payment_cents
         FROM bank_movements b
         LEFT JOIN expenses e ON e.source_key = b.source_key
@@ -456,8 +458,8 @@ def mark_imported(db, movements):
         return
     days = [row["day"] for row in movements]
     registered = rows(db, """
-        SELECT e.source_key, e.day, -SUM(s.cents) AS signed_cents
-        FROM expenses e JOIN shares s ON e.id = s.expense_id
+        SELECT e.source_key, e.day, -COALESCE(f.pending_cents,SUM(s.cents)) AS signed_cents
+        FROM expenses e LEFT JOIN fuel_records f ON f.expense=e.id LEFT JOIN shares s ON e.id = s.expense_id
         WHERE e.day BETWEEN ? AND ? OR e.source_key IS NOT NULL GROUP BY e.id
         UNION ALL
         SELECT source_key, day, cents AS signed_cents FROM payments
@@ -521,10 +523,10 @@ def assign_movements(db, data):
 def movement_matches(db, item):
     if item["signed_cents"] < 0:
         return rows(db, """
-            SELECT e.id, e.month, e.description AS label, GROUP_CONCAT(p.name, ', ') AS people
-            FROM expenses e JOIN shares s ON s.expense_id = e.id JOIN people p ON p.id = s.person_id
+            SELECT e.id, e.month, e.description AS label, COALESCE(GROUP_CONCAT(p.name, ', '),'Pagatore da attribuire') AS people
+            FROM expenses e LEFT JOIN fuel_records f ON f.expense=e.id LEFT JOIN shares s ON s.expense_id = e.id LEFT JOIN people p ON p.id = s.person_id
             WHERE e.day = ? AND e.source_key IS NULL GROUP BY e.id
-            HAVING SUM(s.cents) = ? ORDER BY e.month, e.id
+            HAVING COALESCE(f.pending_cents,SUM(s.cents)) = ? ORDER BY e.month, e.id
         """, (item["day"], -item["signed_cents"]))
     return rows(db, """
         SELECT t.id, t.month, t.note AS label, p.name AS people
@@ -702,7 +704,7 @@ def route(environ):
             db.execute("BEGIN")
             return result(period_data(db, start, end, positive_int(int(person)) if person else None))
     if method != "POST" or path not in {
-        "/api/expense", "/api/payment", "/api/person", "/api/remove", "/api/bank", "/api/bank/import", "/api/bank/archive", "/api/bank/assign", "/api/bank/link"
+        "/api/fuel/payer", "/api/expense", "/api/payment", "/api/person", "/api/remove", "/api/bank", "/api/bank/import", "/api/bank/archive", "/api/bank/assign", "/api/bank/link"
     }:
         return result({"error": "Pagina non trovata."}, "404 Not Found")
     if (environ.get("HTTP_X_RENDICONTI") != "1"
@@ -723,6 +725,9 @@ def route(environ):
         if path == "/api/bank/archive":
             return result(archive_file(db, data))
         db.execute("BEGIN IMMEDIATE")
+        if path == "/api/fuel/payer":
+            assign_fuel_payer(db,data)
+            return result({"ok": True})
         if path == "/api/bank/assign":
             return result(assign_movements(db, data))
         if path == "/api/bank/link":
@@ -847,10 +852,15 @@ def record_fuel(db, data):
     old = db.execute("SELECT * FROM fuel_records WHERE event=?", (key,)).fetchone()
     if old and revision <= old["rev"]:
         return
-    person = db.execute("SELECT id FROM people WHERE name=? COLLATE NOCASE",
-                        (clean_text(data["person"], 60, True),)).fetchone()
-    if not person:
-        raise InputError("Persona assente in rendiCo. Usa il nome presente in Gestisci persone.")
+    payer = None
+    if old and old["payment"] and data["paid"]:
+        payer = db.execute("SELECT person_id FROM payments WHERE id=?", (old["payment"],)).fetchone()[0]
+    elif data.get("person"):  # Queued items sent by Autorimessa 1.1.
+        legacy = db.execute("SELECT id FROM people WHERE name=? COLLATE NOCASE",
+                            (clean_text(data["person"], 60, True),)).fetchone()
+        if not legacy:
+            raise InputError("Persona assente in rendiCo.")
+        payer = legacy["id"]
     day = valid_day(data["day"])
     amount = positive_int(data["cents"], MAX_CENTS)
     values = dict(day=day, month=day[:7], cents=amount)
@@ -860,18 +870,43 @@ def record_fuel(db, data):
         linked = db.execute("SELECT b.day,b.signed_cents FROM bank_movements b JOIN expenses e ON e.source_key=b.source_key WHERE e.id=?", (expense,)).fetchone()
         if linked and (linked["day"]!=day or linked["signed_cents"]!=-amount):
             raise InputError("Importo o data diversi dal movimento bancario già collegato.")
-    expense = save_expense(db, dict(values, id=expense, description=description, people=[person["id"]]))
+    pending = amount if data["paid"] and not payer else None
+    if pending:
+        if expense:
+            db.execute("UPDATE expenses SET month=?,day=?,description=? WHERE id=?",
+                       (day[:7],day,description,expense))
+            db.execute("DELETE FROM shares WHERE expense_id=?", (expense,))
+        else:
+            expense=db.execute("INSERT INTO expenses(month,day,description) VALUES(?,?,?)",
+                               (day[:7],day,description)).lastrowid
+    else:
+        people = [payer] if payer else [1,2][:amount]
+        expense = save_expense(db, dict(values, id=expense, description=description, people=people))
     payment = old["payment"] if old else None
-    if data["paid"]:
-        payment = save_payment(db, dict(values, id=payment, person_id=person["id"], note="Rimborso · "+description))
+    if data["paid"] and payer:
+        payment = save_payment(db, dict(values, id=payment, person_id=payer, note="Rimborso · "+description))
     elif payment:
         linked = db.execute("SELECT source_key FROM payments WHERE id=?", (payment,)).fetchone()
         if linked and linked["source_key"]:
             raise InputError("Il rimborso è già collegato a un movimento bancario.")
         db.execute("DELETE FROM payments WHERE id=?", (payment,))
         payment = None
-    db.execute("INSERT OR REPLACE INTO fuel_records VALUES(?,?,?,?)", (key, revision, expense, payment))
+    db.execute("INSERT OR REPLACE INTO fuel_records(event,rev,expense,payment,pending_cents) VALUES(?,?,?,?,?)", (key, revision, expense, payment,pending))
     reconcile_fuel(db)
+
+
+def assign_fuel_payer(db,data):
+    expense = positive_int(data.get("id"))
+    payer = positive_int(data.get("person_id"))
+    row = db.execute("""SELECT f.pending_cents,e.month,e.day,e.description
+                        FROM fuel_records f JOIN expenses e ON e.id=f.expense
+                        WHERE e.id=? AND f.pending_cents IS NOT NULL""",(expense,)).fetchone()
+    if not row or not db.execute("SELECT 1 FROM people WHERE id=?", (payer,)).fetchone():
+        raise InputError("Attribuzione non disponibile. Ricarica il mese.")
+    values=dict(day=row["day"],month=row["month"],cents=row["pending_cents"])
+    save_expense(db,dict(values,id=expense,description=row["description"],people=[payer]))
+    payment=save_payment(db,dict(values,person_id=payer,note="Rimborso · "+row["description"]))
+    db.execute("UPDATE fuel_records SET payment=?,pending_cents=NULL WHERE expense=?",(payment,expense))
 
 
 def fuel_endpoint(env, start):
