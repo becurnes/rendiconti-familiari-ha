@@ -116,6 +116,31 @@ function record(heading, subtitle, value, edit, actionLabel = "Modifica") {
   return item;
 }
 
+function pendingFuel(expense) {
+  const item = element("li");
+  const detail = element("div", undefined, "record-detail");
+  detail.append(element("strong", expense.description), element("span",
+    dayLabel(expense.day) + " · Saldato in anticipo · " + money(expense.cents), "hint"));
+  const label = element("label", "Chi ha pagato? ");
+  const select = element("select");
+  select.append(option("", "Seleziona persona"), ...data.people.map(p => option(p.id,p.name)));
+  label.append(select);
+  const save = button("Attribuisci pagatore", async () => {
+    save.disabled = true;
+    try {
+      await api("fuel/payer", {id:expense.id, person_id:Number(select.value)});
+      await refresh();
+    } catch (error) {
+      showMessage($("#notice"), error.message);
+      save.disabled = false;
+    }
+  });
+  save.disabled = true;
+  select.onchange = () => {save.disabled = !select.value;};
+  item.append(detail,label,save);
+  return item;
+}
+
 function draw() {
   $("#period").textContent = monthLabel(month);
   monthInput.value = month;
@@ -154,7 +179,7 @@ function draw() {
     return row;
   }));
   $("#expenses").replaceChildren(...(data.expenses.length ? data.expenses.map(expense =>
-    record(expense.description, [
+    expense.pending_cents ? pendingFuel(expense) : record(expense.description, [
       dayLabel(expense.day),
       ...expense.shares.map(share => personName(share.person_id) + " " + money(share.cents)),
     ].join(" · "), money(expense.cents), () => openEntry("expense", expense)))
@@ -436,6 +461,7 @@ async function openLinkedEntry(item) {
     showView("ledger");
   }
   const entry = (isExpense ? data.expenses : data.payments).find(row => row.id === id);
+  if (entry?.pending_cents) {showView("ledger"); $("#expenses").scrollIntoView(); return;}
   if (entry) openEntry(isExpense ? "expense" : "payment", entry);
   else showMessage($("#notice"), "La registrazione è cambiata. Ricarica il mese.");
 }
