@@ -481,7 +481,7 @@ function drawMovements() {
     }
     const movement = element("td", undefined, "bank-movement");
     movement.append(element("strong", item.description), element("span", [
-      dayLabel(item.day), item.category,
+      dayLabel(item.day), item.category, item.fuel_status && ("Rifornimento · " + item.fuel_status),
     ].filter(Boolean).join(" · "), "hint"));
     const amount = element("td", money(item.signed_cents), "bank-amount");
     const state = movementState(item);

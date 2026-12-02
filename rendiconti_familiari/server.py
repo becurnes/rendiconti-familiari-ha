@@ -81,6 +81,10 @@ def init_db():
         CREATE INDEX IF NOT EXISTS expenses_month ON expenses(month);
         CREATE INDEX IF NOT EXISTS payments_month ON payments(month);
         """)
+        db.execute("""CREATE TABLE IF NOT EXISTS fuel_records (
+            event TEXT PRIMARY KEY, rev INTEGER NOT NULL,
+            expense INTEGER UNIQUE REFERENCES expenses(id) ON DELETE SET NULL,
+            payment INTEGER UNIQUE REFERENCES payments(id) ON DELETE SET NULL)""")
         db.execute("BEGIN IMMEDIATE")
         payment_columns = {column["name"] for column in db.execute("PRAGMA table_info(payments)")}
         if "arrears_target" not in payment_columns:
@@ -211,10 +215,13 @@ def archived_movements(db, month):
     movements = rows(db, """
         SELECT b.source_key AS key, b.day, b.description, b.signed_cents, b.category, b.pending,
                e.id AS expense_id, e.month AS expense_month, p.id AS payment_id, p.month AS payment_month,
+               CASE WHEN f.event IS NOT NULL THEN
+                 CASE WHEN fp.id IS NULL THEN 'Da rimborsare' ELSE 'Saldato' END END AS fuel_status,
                p.person_id, p.cents AS payment_cents
         FROM bank_movements b
         LEFT JOIN expenses e ON e.source_key = b.source_key
         LEFT JOIN payments p ON p.source_key = b.source_key
+        LEFT JOIN fuel_records f ON f.expense=e.id LEFT JOIN payments fp ON fp.id=f.payment
         WHERE b.day BETWEEN ? AND ? ORDER BY b.day DESC, b.source_key
     """, (month + "-01", month + "-31"))
     charges = {}
@@ -482,6 +489,7 @@ def archive_file(db, data):
                 UPDATE bank_movements SET pending=0, category=?
                 WHERE source_key=? AND pending=1
             """, (item["category"], item["key"])).rowcount
+    reconcile_fuel(db)
     return {"added": added, "updated": updated, "existing": len(contents["movements"]) - added - updated,
             "skipped": contents["skipped"],
             "months": sorted({item["day"][:7] for item in contents["movements"]}, reverse=True)}
@@ -566,6 +574,9 @@ def save_expense(db, data):
     ])
 
 
+    return expense_id
+
+
 def import_movements(db, data):
     month = valid_month(data.get("month"))
     movements = data.get("movements")
@@ -641,6 +652,9 @@ def save_payment(db, data):
         db.execute("DELETE FROM payment_allocations WHERE payment_id = ?", (payment_id,))
         db.executemany("INSERT INTO payment_allocations VALUES (?, ?, ?)",
                        [(payment_id, period, amount) for period, amount in allocations])
+
+
+    return payment_id
 
 
 def save_person(db, data):
@@ -809,6 +823,78 @@ def send(start_response, status, mime, body, direct=False, extra_headers=()):
 
 
 
+def reconcile_fuel(db):
+    # Reuse the same rule as the manual match. Both directions must be unique.
+    for item in rows(db, """
+        SELECT b.* FROM bank_movements b
+        WHERE b.pending=0 AND b.signed_cents<0
+          AND NOT EXISTS(SELECT 1 FROM expenses e WHERE e.source_key=b.source_key)
+          AND EXISTS(SELECT 1 FROM fuel_records f JOIN expenses e ON e.id=f.expense
+                     WHERE e.source_key IS NULL AND e.day=b.day)
+          AND 1=(SELECT COUNT(*) FROM bank_movements other WHERE other.pending=0
+                 AND other.day=b.day AND other.signed_cents=b.signed_cents)
+    """):
+        matches = movement_matches(db, item)
+        if len(matches)==1 and db.execute("SELECT 1 FROM fuel_records WHERE expense=?", (matches[0]["id"],)).fetchone():
+            db.execute("UPDATE expenses SET source_key=? WHERE id=?", (item["source_key"], matches[0]["id"]))
+
+
+def record_fuel(db, data):
+    key = clean_text(data["event"], 64, required=True)
+    if not re.fullmatch(r"[a-f0-9]{64}", key) or type(data["paid"]) is not bool:
+        raise InputError("Dati del rifornimento non validi.")
+    revision = positive_int(data["revision"])
+    old = db.execute("SELECT * FROM fuel_records WHERE event=?", (key,)).fetchone()
+    if old and revision <= old["rev"]:
+        return
+    person = db.execute("SELECT id FROM people WHERE name=? COLLATE NOCASE",
+                        (clean_text(data["person"], 60, True),)).fetchone()
+    if not person:
+        raise InputError("Persona assente in rendiCo. Usa il nome presente in Gestisci persone.")
+    day = valid_day(data["day"])
+    amount = positive_int(data["cents"], MAX_CENTS)
+    values = dict(day=day, month=day[:7], cents=amount)
+    description = "Rifornimento · " + clean_text(data["description"], 220, True)
+    expense = old["expense"] if old else None
+    if expense:
+        linked = db.execute("SELECT b.day,b.signed_cents FROM bank_movements b JOIN expenses e ON e.source_key=b.source_key WHERE e.id=?", (expense,)).fetchone()
+        if linked and (linked["day"]!=day or linked["signed_cents"]!=-amount):
+            raise InputError("Importo o data diversi dal movimento bancario già collegato.")
+    expense = save_expense(db, dict(values, id=expense, description=description, people=[person["id"]]))
+    payment = old["payment"] if old else None
+    if data["paid"]:
+        payment = save_payment(db, dict(values, id=payment, person_id=person["id"], note="Rimborso · "+description))
+    elif payment:
+        linked = db.execute("SELECT source_key FROM payments WHERE id=?", (payment,)).fetchone()
+        if linked and linked["source_key"]:
+            raise InputError("Il rimborso è già collegato a un movimento bancario.")
+        db.execute("DELETE FROM payments WHERE id=?", (payment,))
+        payment = None
+    db.execute("INSERT OR REPLACE INTO fuel_records VALUES(?,?,?,?)", (key, revision, expense, payment))
+    reconcile_fuel(db)
+
+
+def fuel_endpoint(env, start):
+    secret = os.environ.get("FUEL_KEY", "")
+    try:
+        size = int(env.get("CONTENT_LENGTH") or 0)
+        if env["REQUEST_METHOD"]!="POST" or env["PATH_INFO"]!="/fuel" or not 0<size<=4096:
+            raise InputError("Richiesta non valida.")
+        body = env["wsgi.input"].read(size)
+        signature = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+        if len(secret)<32 or not hmac.compare_digest(signature, env.get("HTTP_X_FUEL_SIGNATURE","")):
+            return send(start,*result({}, "403 Forbidden"))
+        data = json.loads(body)
+        if ALLOWED_USER and data.get("user") != ALLOWED_USER:
+            return send(start,*result({"error":"Utente non autorizzato in rendiCo."}, "403 Forbidden"))
+        with database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            record_fuel(db, data)
+        return send(start,*result({"ok":True}))
+    except (InputError, TypeError, KeyError, ValueError) as error:
+        return send(start,*result({"error":str(error)}, "400 Bad Request"))
+
+
 def main():
     init_db()
     bind = "127.0.0.1" if DEMO else "0.0.0.0"
@@ -821,6 +907,9 @@ def main():
     }
     ingress = create_server(application, map=socket_map, listen=f"{bind}:{port}",
                             threads=6, connection_limit=64, **limits)
+    if len(os.environ.get("FUEL_KEY", "")) >= 32:
+        create_server(fuel_endpoint, map=socket_map, listen="0.0.0.0:8101", threads=2,
+                      connection_limit=12, max_request_body_size=4096, expose_tracebacks=False)
     http_address = os.environ.get("RENDICONTI_HTTP_ADDRESS")
     if http_address and not DEMO:
         try:

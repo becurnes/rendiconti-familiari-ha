@@ -71,3 +71,8 @@ Ponte Termico usa la coda macOS della HOIN ed è compatibile con macOS 14 o succ
 ## Rimozione del collegamento bancario
 
 Dalla versione 1.6.0, Rendiconti importa i movimenti dai file. Al primo avvio vengono rimossi i file locali di configurazione, sessione e certificato della vecchia integrazione. Le spese già salvate restano nel database. Se avevi autorizzato l’accesso al conto, revoca anche il consenso presso BPER o Enable Banking. I backup delle versioni precedenti possono contenere le credenziali della vecchia integrazione.
+
+## Rifornimenti da Autorimessa
+Installa rendiCo 1.8 e Autorimessa 1.1 o successivi dai rispettivi repository. Genera una password casuale di almeno 32 caratteri nel tuo gestore password. Copiala nella configurazione di rendiCo in **chiave_autorimessa** e in quella di Autorimessa in **chiave_rendico**, poi salva e riavvia entrambe le app. Il collegamento usa la rete interna di Home Assistant. Se hai configurato un utente autorizzato in rendiCo, usa quel login anche in Autorimessa.
+
+Quando salvi il pieno, indica il nome della persona presente in rendiCo e se hai ricevuto l'intero rimborso. Sì registra spesa e primo versamento alla data del pieno. No registra la sola spesa. Puoi cambiare la risposta da Autorimessa se ricevi il rimborso in seguito. I movimenti bancari contabilizzati con data operazione e importo uguali vengono collegati quando la corrispondenza è unica in entrambe le direzioni. In caso di ambiguità usa **Collega esistente**. Lo stato è visibile nei movimenti del mese dopo il salvataggio del file. I pieni storici importati con un backup entrano nel rendiconto solo se li apri, completi i campi e li salvi.
