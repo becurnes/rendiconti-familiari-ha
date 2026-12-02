@@ -117,6 +117,7 @@ def main():
         "LANG": "C.UTF-8",
         "RENDICONTI_ALLOWED_USER": settings.get("utente_autorizzato") or "",
         "RENDICONTI_HTTPS_RUNTIME": runtime,
+        "FUEL_KEY": settings.get("chiave_autorimessa") or "",
         **http,
     })
 

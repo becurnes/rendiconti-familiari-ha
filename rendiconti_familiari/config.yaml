@@ -1,5 +1,5 @@
 name: Rendiconti familiari
-version: "1.7.0"
+version: "1.8.0"
 slug: rendiconti_familiari
 description: Spese anticipate, acconti e saldi mensili
 arch:
@@ -25,6 +25,7 @@ map:
   - type: app_config
     read_only: true
 options:
+  chiave_autorimessa: ""
   lan_http: false
   lan_http_ip: ""
   lan_http_password: ""
@@ -33,6 +34,7 @@ options:
   lan_ipv4: ""
   utente_autorizzato: ""
 schema:
+  chiave_autorimessa: password?
   lan_http: bool
   lan_http_ip: str?
   lan_http_password: str?
