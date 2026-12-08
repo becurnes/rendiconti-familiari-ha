@@ -846,11 +846,21 @@ def reconcile_fuel(db):
 
 def record_fuel(db, data):
     key = clean_text(data["event"], 64, required=True)
-    if not re.fullmatch(r"[a-f0-9]{64}", key) or type(data["paid"]) is not bool:
+    deleted = data.get("deleted", False)
+    if (not re.fullmatch(r"[a-f0-9]{64}", key) or type(deleted) is not bool
+            or (not deleted and type(data.get("paid")) is not bool)):
         raise InputError("Dati del rifornimento non validi.")
     revision = positive_int(data["revision"])
     old = db.execute("SELECT * FROM fuel_records WHERE event=?", (key,)).fetchone()
     if old and revision <= old["rev"]:
+        return
+    if deleted:
+        if old:
+            db.execute("DELETE FROM payments WHERE id=?", (old["payment"],))
+            db.execute("DELETE FROM expenses WHERE id=?", (old["expense"],))
+        # Preserve the last revision when delivery is retried or arrives out of order.
+        db.execute("""INSERT OR REPLACE INTO fuel_records(event,rev,expense,payment,pending_cents)
+                      VALUES(?,?,NULL,NULL,NULL)""", (key, revision))
         return
     payer = None
     if old and old["payment"] and data["paid"]:
