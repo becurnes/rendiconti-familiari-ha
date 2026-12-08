@@ -1,3 +1,7 @@
+# 1.10.0
+
+- Riceve da Autorimessa le cancellazioni dei rifornimenti e rimuove le relative registrazioni contabili. I movimenti bancari importati restano disponibili.
+
 # 1.7.0
 
 - Interfaccia rinominata rendiCo e pagina Statistiche con filtri per persona, anno e date.
