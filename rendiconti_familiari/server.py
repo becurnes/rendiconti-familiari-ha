@@ -942,6 +942,8 @@ def fuel_endpoint(env, start):
 
 def main():
     init_db()
+    import mobile_tls
+    mobile_tls.start(sys.modules[__name__])
     bind = "127.0.0.1" if DEMO else "0.0.0.0"
     port = int(os.environ.get("RENDICONTI_PORT", "8099")) if DEMO else 8099
     socket_map = {}
@@ -953,7 +955,7 @@ def main():
     ingress = create_server(application, map=socket_map, listen=f"{bind}:{port}",
                             threads=6, connection_limit=64, **limits)
     if len(os.environ.get("FUEL_KEY", "")) >= 32:
-        create_server(fuel_endpoint, map=socket_map, listen="0.0.0.0:8101", threads=2,
+        create_server(fuel_endpoint, map=socket_map, listen=("127.0.0.1:8101" if os.environ.get("FUEL_TLS_ONLY") else "0.0.0.0:8101"), threads=2,
                       connection_limit=12, max_request_body_size=4096, expose_tracebacks=False)
     http_address = os.environ.get("RENDICONTI_HTTP_ADDRESS")
     if http_address and not DEMO:

@@ -1,3 +1,9 @@
+# 1.10.1
+
+- Collegamento facoltativo a Companion per iPhone per consultare saldi, arretrati e ultime spese senza scaricare i movimenti bancari.
+- Con la scrittura abilitata, le nuove spese condivise sono registrate una sola volta anche in caso di invio ripetuto.
+- Accesso HTTPS e scritture disattivati per impostazione predefinita. Il collegamento cifrato con Autorimessa richiede la versione 2.0.3 e la configurazione di entrambi i servizi. Prima di aggiornare, crea un backup.
+
 # 1.10.0
 
 - Riceve da Autorimessa le cancellazioni dei rifornimenti e rimuove le relative registrazioni contabili. I movimenti bancari importati restano disponibili.
