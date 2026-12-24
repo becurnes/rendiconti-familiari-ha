@@ -8,4 +8,5 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt
 COPY bootstrap.py server.py xls_reader.py lan_https.py lan-nginx.conf index.html app.js style.css ponte-termico.js ./
 EXPOSE 8099 8443
+COPY mobile.py mobile_tls.py mobile-nginx.conf ./
 CMD ["python3", "-I", "-B", "-u", "/app/bootstrap.py"]

@@ -1,5 +1,5 @@
 name: Rendiconti familiari
-version: "1.10.0"
+version: "1.10.1"
 slug: rendiconti_familiari
 description: Spese anticipate, acconti e saldi mensili
 arch:
@@ -16,15 +16,23 @@ panel_title: Rendiconti
 apparmor: true
 panel_admin: true
 ports:
+  8453/tcp: null
   8100/tcp: null
   8443/tcp: null
 ports_description:
+  8453/tcp: API HTTPS facoltativa per Companion sulla rete privata
   8100/tcp: Accesso HTTP facoltativo dalla LAN IPv4 (senza cifratura)
   8443/tcp: Accesso HTTPS facoltativo dalla LAN IPv4
 map:
   - type: app_config
     read_only: true
 options:
+  companion: false
+  companion_scrittura: false
+  companion_host: ""
+  companion_rete: ""
+  companion_digest: ""
+  carburante_tls: false
   chiave_autorimessa: ""
   lan_http: false
   lan_http_ip: ""
@@ -34,6 +42,12 @@ options:
   lan_ipv4: ""
   utente_autorizzato: ""
 schema:
+  companion: bool
+  companion_scrittura: bool
+  companion_host: str?
+  companion_rete: str?
+  companion_digest: str?
+  carburante_tls: bool
   chiave_autorimessa: password?
   lan_http: bool
   lan_http_ip: str?

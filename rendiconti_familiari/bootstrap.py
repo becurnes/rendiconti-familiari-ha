@@ -96,6 +96,8 @@ def main():
     sys.path.insert(0, "/app")
     from lan_https import prepare_gateway
     settings = prepare_volume("/data")
+    import mobile_tls
+    mobile_tls.prepare(settings, "rendi", APP_UID, APP_GID)
     runtime = ""
     try:
         runtime = prepare_gateway(settings, APP_UID, APP_GID)
@@ -118,6 +120,8 @@ def main():
         "RENDICONTI_ALLOWED_USER": settings.get("utente_autorizzato") or "",
         "RENDICONTI_HTTPS_RUNTIME": runtime,
         "FUEL_KEY": settings.get("chiave_autorimessa") or "",
+        "COMPANION_SETTINGS": os.environ.get("COMPANION_SETTINGS",""),
+        "FUEL_TLS_ONLY": os.environ.get("FUEL_TLS_ONLY",""),
         **http,
     })
 
