@@ -63,9 +63,12 @@ def prepare_gateway(options, uid, gid, config_path=Path("/config"),
         key = read_asset(directory, "mobile-privkey.pem", 32 * 1024)
     finally:
         os.close(directory)
+    direct = private_ip(hostname)
+    if direct and ipaddress.IPv4Address(hostname) not in network:
+        raise ValueError("Il server deve appartenere alla rete privata autorizzata.")
     for checks, expected in [
         (["-checkend", "0"], b"Certificate will not expire"),
-        (["-checkhost", hostname], b"does match certificate"),
+        (["-checkip" if direct else "-checkhost", hostname], b"does match certificate"),
     ]:
         certificate = subprocess.run(
             ["/usr/bin/openssl", "x509", "-noout", *checks],
@@ -78,6 +81,13 @@ def prepare_gateway(options, uid, gid, config_path=Path("/config"),
         settings = (Path(__file__).with_name("mobile-nginx.conf").read_text()
                     .replace("@HOSTNAME@", hostname).replace("@NETWORK@", str(network))
                     .replace("@PORT@", str(options["port"])).replace("@RUNTIME@", str(runtime)))
+        # TLS clients omit SNI for IP literals. Restrict the single virtual
+        # host to the configured IP via the existing Host check and LAN ACL.
+        if direct:
+            first = settings.index("    server {")
+            second = settings.index("    server {", first + 1)
+            settings = settings[:first] + settings[second:]
+            settings = settings.replace(" ssl;", " ssl default_server;", 1)
         settings=settings.replace("@FUEL@",FUEL if options.get("carburante_tls") is True else "")
         assets = {
             "nginx.conf": settings.encode(), "fullchain.pem": cert,
@@ -113,7 +123,17 @@ FUEL = """location = /fuel {
     proxy_pass http://127.0.0.1:8101;
 }"""
 
+def private_ip(host):
+    try:
+        address = ipaddress.IPv4Address(host)
+    except (ValueError, TypeError):
+        return False
+    return str(address) == host and any(address in net for net in PRIVATE_NETWORKS)
+
+
 def valid_host(host):
+    if private_ip(host):
+        return True
     return (isinstance(host,str) and '.' in host and len(host)<=253
             and all(HOST_LABEL.fullmatch(p) for p in host.split('.')) and not host.split('.')[-1].isdigit())
 
