@@ -1,3 +1,9 @@
+# 1.10.2
+
+- Companion supporta HTTPS su un indirizzo IPv4 privato nella sottorete autorizzata, senza DNS. Il certificato deve includere quell’indirizzo nel campo SAN di tipo IP. L’accesso tramite nome DNS resta compatibile.
+- Il collegamento tra i due servizi in modalità IP richiede rendiCo 1.10.2 e Autorimessa 2.0.4. Copiare il solo certificato pubblico di rendiCo nella cartella di configurazione di Autorimessa come rendico-public.pem. Gli invii non confermati restano in coda.
+- Nessuna migrazione dei dati. Le porte e le scritture restano disattivate per impostazione predefinita. Creare un backup prima di aggiornare.
+
 # 1.10.1
 
 - Collegamento facoltativo a Companion per iPhone per consultare saldi, arretrati e ultime spese senza scaricare i movimenti bancari.
